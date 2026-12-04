@@ -244,8 +244,8 @@ def check_dspark_and_needle(
                 token=api_key,
                 payload={
                     "model": model,
-                    "reasoning_effort": "minimal",
-                    "max_tokens": 128,
+                    "reasoning_effort": "low",
+                    "max_tokens": 512,
                     "messages": [{"role": "user", "content": prompt}],
                 },
                 timeout=300,

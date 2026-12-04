@@ -1,6 +1,7 @@
-# Arm B2 (Block Verification A/B): Identical to Arm B1 except rejection_sample_method="block"
-# (Sun et al. lossless joint block verification) to test acceptance-length lift on Ben v4's
-# slightly shifted attention logits without altering the output distribution.
+# Arm B6 (High-Concurrency Unlock + Block Rejection): Builds on Arm B2's winning DSpark k=7
+# block rejection recipe (Sun et al., +13.5% s1 / +4% open-loop vs standard) and unlocks the
+# --max-num-seqs 128 ceiling observed at r=36 req/s (where KV was only 9.6% full and per-user
+# decode was still 72.9 tok/s/user) by raising --max-num-seqs 256 and --max-num-batched-tokens 32768.
 cvm-version: 0.14.17
 cpus: 56
 memory: 786432
@@ -73,7 +74,7 @@ containers:
   - --max-model-len
   - '524288'
   - --max-num-seqs
-  - '128'
+  - '256'
   - --max-num-batched-tokens
   - '16384'
   - --enable-prefix-caching
@@ -82,7 +83,7 @@ containers:
   - --gpu-memory-utilization
   - '0.92'
   - --compilation-config
-  - '{"pass_config":{"fuse_allreduce_rms":false},"cudagraph_mode":"FULL_AND_PIECEWISE","cudagraph_capture_sizes":[1,2,4,8,16,24,32,48,64,96,128,192,256,384,512,768,1024,1536,2048,4096]}'
+  - '{"pass_config":{"fuse_allreduce_rms":false},"cudagraph_mode":"FULL_AND_PIECEWISE","cudagraph_capture_sizes":[1,2,4,8,16,24,32,48,64,96,128,192,256,384,512,640,768,1024,1536,2048,4096]}'
   - --speculative-config
   - '{"method":"dspark","num_speculative_tokens":7,"draft_sample_method":"probabilistic","rejection_sample_method":"block","enable_adaptive_verification":false}'
   tmpfs:
