@@ -155,7 +155,6 @@ VALID_VARIANTS = (
     "arm-c2",
     "arm-c3",
     "arm-c4",
-    "arm-d1",
 )
 
 VARIANT_SPECS = {
@@ -326,23 +325,6 @@ VARIANT_SPECS = {
             "enable_adaptive_verification": False,
         },
         "batch_sharded_sampling": True,
-    },
-    "arm-d1": {
-        "max_model_len": "1048576",
-        "max_num_seqs": "384",
-        "max_num_batched_tokens": "16384",
-        "gpu_memory_utilization": "0.94",
-        "dspark": {
-            "method": "dspark",
-            "num_speculative_tokens": 7,
-            "num_speculative_tokens_per_batch_size": [[1, 48, 7], [49, 128, 5], [129, 256, 3], [257, 384, 2]],
-            "draft_sample_method": "probabilistic",
-            "rejection_sample_method": "block",
-            "enable_adaptive_verification": False,
-        },
-        "batch_sharded_sampling": True,
-        "kv_offloading_size": "256",
-        "kv_cache_metrics": True,
     },
 }
 
@@ -561,7 +543,7 @@ def _check_mpk(
 def detect_variant(config_path: Path) -> str:
     name = config_path.name
     mapping = {
-        "tinfoil-config.yml": "arm-d1",
+        "tinfoil-config.yml": "arm-c1",
         "arm-a-stock.yml": "arm-a",
         "arm-b1-dspark-k5.yml": "arm-b1",
         "arm-b2-block-rej.yml": "arm-b2",
@@ -574,7 +556,6 @@ def detect_variant(config_path: Path) -> str:
         "arm-c2-1m-seqs512-dynsd.yml": "arm-c2",
         "arm-c3-1m-greedy-block.yml": "arm-c3",
         "arm-c4-1m-dynsd384-tuned.yml": "arm-c4",
-        "arm-d1-kv-offload-256g.yml": "arm-d1",
     }
     return mapping.get(name, "arm-a")
 
@@ -754,11 +735,6 @@ def check(
     elif "--ignore-patterns" in flags:
         raise ValueError("DSpark arms must NOT pass --ignore-patterns mtp.safetensors")
 
-    if spec.get("kv_offloading_size") is not None:
-        expected_value_flags["--kv-offloading-size"] = spec["kv_offloading_size"]
-    elif "--kv-offloading-size" in flags:
-        raise ValueError("Non-offload arms must NOT pass --kv-offloading-size")
-
     if int(spec["max_num_batched_tokens"]) >= 32768:
         raise ValueError("max-num-batched-tokens >= 32768 blows ShortConv memory reserve (54+ GiB)")
 
@@ -778,8 +754,6 @@ def check(
     }
     if spec["batch_sharded_sampling"]:
         expected_booleans.add("--enable-batch-sharded-sampling")
-    if spec.get("kv_cache_metrics"):
-        expected_booleans.add("--kv-cache-metrics")
     if booleans != expected_booleans:
         raise ValueError(
             f"Boolean flags mismatch: missing={sorted(expected_booleans - booleans)}, "

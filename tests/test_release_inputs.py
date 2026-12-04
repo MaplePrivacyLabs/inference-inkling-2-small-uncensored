@@ -28,7 +28,7 @@ def materialize(config_text: str, *, pin_image: bool = False) -> str:
 class ReleaseInputs(unittest.TestCase):
     def test_all_committed_configs_pass_strict_and_pinned_modes(self):
         configs = [
-            (ROOT / "tinfoil-config.yml", "arm-d1"),
+            (ROOT / "tinfoil-config.yml", "arm-c1"),
             (ROOT / "configs" / "arm-a-stock.yml", "arm-a"),
             (ROOT / "configs" / "arm-b1-dspark-k5.yml", "arm-b1"),
             (ROOT / "configs" / "arm-b2-block-rej.yml", "arm-b2"),
@@ -41,7 +41,6 @@ class ReleaseInputs(unittest.TestCase):
             (ROOT / "configs" / "arm-c2-1m-seqs512-dynsd.yml", "arm-c2"),
             (ROOT / "configs" / "arm-c3-1m-greedy-block.yml", "arm-c3"),
             (ROOT / "configs" / "arm-c4-1m-dynsd384-tuned.yml", "arm-c4"),
-            (ROOT / "configs" / "arm-d1-kv-offload-256g.yml", "arm-d1"),
         ]
         for path, variant in configs:
             with self.subTest(config=path.name, variant=variant):
@@ -115,7 +114,6 @@ class ReleaseInputs(unittest.TestCase):
         self.assertIn("patch_kv_cache_zeroing.py", dockerfile)
         self.assertIn("0008-fail-one-request-on-unusable-multimodal-input.patch", dockerfile)
         self.assertIn("0012-encode-each-requests-media-in-a-batch-of-its-own.patch", dockerfile)
-        self.assertIn("0042-finish-a-cache-transfer-whose-time-cannot-be-read.patch", dockerfile)
         self.assertIn("PYTHONNOUSERSITE=1", dockerfile)
 
 
