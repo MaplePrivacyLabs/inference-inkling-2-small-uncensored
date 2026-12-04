@@ -1,8 +1,8 @@
-# Arm C1 (1M Lossless BF16 Context): Raises --max-model-len from 524288 to 1048576
-# using lossless BF16 KV cache (only 9.08 GiB/GPU per full-1M session -> 12.3x concurrent
-# full-1M sessions inside 139.51 GiB/GPU KV budget; FP8 KV is forbidden on SM103 Inkling).
-# Qualify 250K/500K/900K needle recall (and optional log_scaling_n_floor=8192 A/B) before
-# promoting 1M to production.
+# Arm C1 (1M Lossless BF16 Context + Winning 4-Tier Dynamic SD + Block Rejection + seqs=384):
+# Raises --max-model-len from 524288 to 1048576 on top of Arm B7's winning recipe (14,987 tok/s
+# closed s384, 12,050 tok/s clean knee @ 0.52s p95 TTFT, 13,392 tok/s peak open-loop) and lifts
+# --gpu-memory-utilization from 0.92 to 0.94 to maximize lossless BF16 KV headroom (>1.25M tokens)
+# while qualifying extended needle recall at 32K/128K/250K/500K/850K.
 cvm-version: 0.14.17
 cpus: 56
 memory: 786432
@@ -75,18 +75,18 @@ containers:
   - --max-model-len
   - '1048576'
   - --max-num-seqs
-  - '128'
+  - '384'
   - --max-num-batched-tokens
   - '16384'
   - --enable-prefix-caching
   - --async-scheduling
   - --enable-batch-sharded-sampling
   - --gpu-memory-utilization
-  - '0.92'
+  - '0.94'
   - --compilation-config
-  - '{"pass_config":{"fuse_allreduce_rms":false},"cudagraph_mode":"FULL_AND_PIECEWISE","cudagraph_capture_sizes":[1,2,4,8,16,24,32,48,64,96,128,192,256,384,512,768,1024,1536,2048,4096]}'
+  - '{"pass_config":{"fuse_allreduce_rms":false},"cudagraph_mode":"FULL_AND_PIECEWISE","cudagraph_capture_sizes":[1,2,4,8,16,24,32,48,64,96,128,192,256,384,512,640,768,1024,1152,1536,2048,3072,4096]}'
   - --speculative-config
-  - '{"method":"dspark","num_speculative_tokens":7,"draft_sample_method":"probabilistic","rejection_sample_method":"standard","enable_adaptive_verification":false}'
+  - '{"method":"dspark","num_speculative_tokens":7,"num_speculative_tokens_per_batch_size":[[1,48,7],[49,128,5],[129,256,3],[257,384,2]],"draft_sample_method":"probabilistic","rejection_sample_method":"block","enable_adaptive_verification":false}'
   tmpfs:
     /tmp: size=4g,mode=1777,exec
     /root: size=40g,mode=0700,exec

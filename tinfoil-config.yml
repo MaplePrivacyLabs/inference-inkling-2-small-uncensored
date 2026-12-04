@@ -1,8 +1,8 @@
-# Arm B7 (High-Concurrency 4-Tier Dynamic SD + Block Rejection + seqs=384):
-# Builds directly on Arm B5 (v0.7.0, 12,056 tok/s @ s256, where KV was only 13.9% and decode
-# was still 51.0 tok/s/user!) by lifting --max-num-seqs to 384 and adding a 4th dynamic SD
-# tier (257..384 -> k=2, 384*3=1,152 verify rows) to push past 14K+ tok/s while keeping
-# ~257 tok/s/user at low concurrency (1..48 -> k=7).
+# Arm C1 (1M Lossless BF16 Context + Winning 4-Tier Dynamic SD + Block Rejection + seqs=384):
+# Raises --max-model-len from 524288 to 1048576 on top of Arm B7's winning recipe (14,987 tok/s
+# closed s384, 12,050 tok/s clean knee @ 0.52s p95 TTFT, 13,392 tok/s peak open-loop) and lifts
+# --gpu-memory-utilization from 0.92 to 0.94 to maximize lossless BF16 KV headroom (>1.25M tokens)
+# while qualifying extended needle recall at 32K/128K/250K/500K/850K.
 cvm-version: 0.14.17
 cpus: 56
 memory: 786432
@@ -73,7 +73,7 @@ containers:
   - --port
   - '8001'
   - --max-model-len
-  - '524288'
+  - '1048576'
   - --max-num-seqs
   - '384'
   - --max-num-batched-tokens
@@ -82,7 +82,7 @@ containers:
   - --async-scheduling
   - --enable-batch-sharded-sampling
   - --gpu-memory-utilization
-  - '0.92'
+  - '0.94'
   - --compilation-config
   - '{"pass_config":{"fuse_allreduce_rms":false},"cudagraph_mode":"FULL_AND_PIECEWISE","cudagraph_capture_sizes":[1,2,4,8,16,24,32,48,64,96,128,192,256,384,512,640,768,1024,1152,1536,2048,3072,4096]}'
   - --speculative-config
