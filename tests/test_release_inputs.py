@@ -28,7 +28,7 @@ def materialize(config_text: str, *, pin_image: bool = False) -> str:
 class ReleaseInputs(unittest.TestCase):
     def test_all_committed_configs_pass_strict_and_pinned_modes(self):
         configs = [
-            (ROOT / "tinfoil-config.yml", "arm-b2"),
+            (ROOT / "tinfoil-config.yml", "arm-b4"),
             (ROOT / "configs" / "arm-a-stock.yml", "arm-a"),
             (ROOT / "configs" / "arm-b1-dspark-k5.yml", "arm-b1"),
             (ROOT / "configs" / "arm-b2-block-rej.yml", "arm-b2"),
