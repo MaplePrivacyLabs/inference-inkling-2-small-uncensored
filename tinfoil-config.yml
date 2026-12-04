@@ -1,7 +1,7 @@
-# Arm B6 (High-Concurrency Unlock + Block Rejection): Builds on Arm B2's winning DSpark k=7
-# block rejection recipe (Sun et al., +13.5% s1 / +4% open-loop vs standard) and unlocks the
-# --max-num-seqs 128 ceiling observed at r=36 req/s (where KV was only 9.6% full and per-user
-# decode was still 72.9 tok/s/user) by raising --max-num-seqs 256 and --max-num-batched-tokens 32768.
+# Arm B5 (Dynamic Speculative Decoding + Block Rejection + seqs=256): Exact 1-variable A/B
+# against Arm B6 (v0.6.0) adding batch-size-scheduled DSpark: k=7 for low concurrency (1..64),
+# k=5 for medium load (65..160), and k=3 for high load (161..256) to halve target MoE verify
+# rows at peak concurrency while preserving 250 tok/s/user low-concurrency latency.
 cvm-version: 0.14.17
 cpus: 56
 memory: 786432
@@ -85,7 +85,7 @@ containers:
   - --compilation-config
   - '{"pass_config":{"fuse_allreduce_rms":false},"cudagraph_mode":"FULL_AND_PIECEWISE","cudagraph_capture_sizes":[1,2,4,8,16,24,32,48,64,96,128,192,256,384,512,640,768,1024,1536,2048,4096]}'
   - --speculative-config
-  - '{"method":"dspark","num_speculative_tokens":7,"draft_sample_method":"probabilistic","rejection_sample_method":"block","enable_adaptive_verification":false}'
+  - '{"method":"dspark","num_speculative_tokens":7,"num_speculative_tokens_per_batch_size":[[1,64,7],[65,160,5],[161,256,3]],"draft_sample_method":"probabilistic","rejection_sample_method":"block","enable_adaptive_verification":false}'
   tmpfs:
     /tmp: size=4g,mode=1777,exec
     /root: size=40g,mode=0700,exec

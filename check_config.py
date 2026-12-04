@@ -220,15 +220,15 @@ VARIANT_SPECS = {
     },
     "arm-b5": {
         "max_model_len": "524288",
-        "max_num_seqs": "128",
+        "max_num_seqs": "256",
         "max_num_batched_tokens": "16384",
         "gpu_memory_utilization": "0.92",
         "dspark": {
             "method": "dspark",
             "num_speculative_tokens": 7,
-            "num_speculative_tokens_per_batch_size": [[1, 32, 7], [33, 80, 5], [81, 128, 4]],
+            "num_speculative_tokens_per_batch_size": [[1, 64, 7], [65, 160, 5], [161, 256, 3]],
             "draft_sample_method": "probabilistic",
-            "rejection_sample_method": "standard",
+            "rejection_sample_method": "block",
             "enable_adaptive_verification": False,
         },
         "batch_sharded_sampling": True,
@@ -478,7 +478,7 @@ def _check_mpk(
 def detect_variant(config_path: Path) -> str:
     name = config_path.name
     mapping = {
-        "tinfoil-config.yml": "arm-b6",
+        "tinfoil-config.yml": "arm-b5",
         "arm-a-stock.yml": "arm-a",
         "arm-b1-dspark-k5.yml": "arm-b1",
         "arm-b2-block-rej.yml": "arm-b2",

@@ -1,6 +1,7 @@
-# Arm B5 (Dynamic Speculative Decoding): Batch-size-scheduled DSpark using k=7 for
-# low concurrency (1..32), k=5 for medium load (33..80), and k=4 for high load (81..128)
-# so peak single-user latency and high-concurrency aggregate throughput are both optimized.
+# Arm B5 (Dynamic Speculative Decoding + Block Rejection + seqs=256): Exact 1-variable A/B
+# against Arm B6 (v0.6.0) adding batch-size-scheduled DSpark: k=7 for low concurrency (1..64),
+# k=5 for medium load (65..160), and k=3 for high load (161..256) to halve target MoE verify
+# rows at peak concurrency while preserving 250 tok/s/user low-concurrency latency.
 cvm-version: 0.14.17
 cpus: 56
 memory: 786432
@@ -73,7 +74,7 @@ containers:
   - --max-model-len
   - '524288'
   - --max-num-seqs
-  - '128'
+  - '256'
   - --max-num-batched-tokens
   - '16384'
   - --enable-prefix-caching
@@ -84,7 +85,7 @@ containers:
   - --compilation-config
   - '{"pass_config":{"fuse_allreduce_rms":false},"cudagraph_mode":"FULL_AND_PIECEWISE","cudagraph_capture_sizes":[1,2,4,8,16,24,32,48,64,96,128,192,256,384,512,640,768,1024,1536,2048,4096]}'
   - --speculative-config
-  - '{"method":"dspark","num_speculative_tokens":7,"num_speculative_tokens_per_batch_size":[[1,32,7],[33,80,5],[81,128,4]],"draft_sample_method":"probabilistic","rejection_sample_method":"standard","enable_adaptive_verification":false}'
+  - '{"method":"dspark","num_speculative_tokens":7,"num_speculative_tokens_per_batch_size":[[1,64,7],[65,160,5],[161,256,3]],"draft_sample_method":"probabilistic","rejection_sample_method":"block","enable_adaptive_verification":false}'
   tmpfs:
     /tmp: size=4g,mode=1777,exec
     /root: size=40g,mode=0700,exec
