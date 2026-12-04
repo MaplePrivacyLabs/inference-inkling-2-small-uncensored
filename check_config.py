@@ -543,7 +543,7 @@ def _check_mpk(
 def detect_variant(config_path: Path) -> str:
     name = config_path.name
     mapping = {
-        "tinfoil-config.yml": "arm-c4",
+        "tinfoil-config.yml": "arm-c1",
         "arm-a-stock.yml": "arm-a",
         "arm-b1-dspark-k5.yml": "arm-b1",
         "arm-b2-block-rej.yml": "arm-b2",
