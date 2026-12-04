@@ -1,8 +1,8 @@
-# Arm C1 (1M Lossless BF16 Context + Winning 4-Tier Dynamic SD + Block Rejection + seqs=384):
-# Raises --max-model-len from 524288 to 1048576 on top of Arm B7's winning recipe (14,987 tok/s
-# closed s384, 12,050 tok/s clean knee @ 0.52s p95 TTFT, 13,392 tok/s peak open-loop) and lifts
-# --gpu-memory-utilization from 0.92 to 0.94 to maximize lossless BF16 KV headroom (>1.25M tokens)
-# while qualifying extended needle recall at 32K/128K/250K/500K/850K.
+# Arm D1 (Champion Arm C1 + 256 GiB Encrypted CVM-RAM KV Offloading + Tinfoil Patch 0042):
+# Keeps every winning Arm C1 setting (1M lossless BF16 KV, util=0.94, seqs=384, b=16384,
+# 4-tier Dynamic SD 7/5/3/2, probabilistic draft + block rejection, batch-sharded sampling)
+# and adds native CPU prefix-cache offloading (--kv-offloading-size 256 --kv-cache-metrics)
+# backed by cvmimage 0.14.17's auto-sized ~377-384 GiB SEV-SNP encrypted /dev/shm.
 cvm-version: 0.14.17
 cpus: 56
 memory: 786432
@@ -79,6 +79,9 @@ containers:
   - --max-num-batched-tokens
   - '16384'
   - --enable-prefix-caching
+  - --kv-cache-metrics
+  - --kv-offloading-size
+  - '256'
   - --async-scheduling
   - --enable-batch-sharded-sampling
   - --gpu-memory-utilization
