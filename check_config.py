@@ -182,7 +182,7 @@ VARIANT_SPECS = {
         "gpu_memory_utilization": "0.92",
         "dspark": {
             "method": "dspark",
-            "num_speculative_tokens": 5,
+            "num_speculative_tokens": 7,
             "draft_sample_method": "probabilistic",
             "rejection_sample_method": "block",
             "enable_adaptive_verification": False,
@@ -239,7 +239,7 @@ VARIANT_SPECS = {
         "gpu_memory_utilization": "0.92",
         "dspark": {
             "method": "dspark",
-            "num_speculative_tokens": 5,
+            "num_speculative_tokens": 7,
             "draft_sample_method": "probabilistic",
             "rejection_sample_method": "standard",
             "enable_adaptive_verification": False,
@@ -463,7 +463,7 @@ def _check_mpk(
 def detect_variant(config_path: Path) -> str:
     name = config_path.name
     mapping = {
-        "tinfoil-config.yml": "arm-b4",
+        "tinfoil-config.yml": "arm-b2",
         "arm-a-stock.yml": "arm-a",
         "arm-b1-dspark-k5.yml": "arm-b1",
         "arm-b2-block-rej.yml": "arm-b2",
