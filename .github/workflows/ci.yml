@@ -27,15 +27,14 @@ jobs:
 
       - name: Check committed configurations (active + all hill-climb arms)
         run: |
-          # Remove --allow-placeholders once Modelwrap packing substitutes the real schema-2 tuple.
-          python3 check_config.py --allow-placeholders --config tinfoil-config.yml
-          python3 check_config.py --allow-placeholders --config configs/arm-a-stock.yml
-          python3 check_config.py --allow-placeholders --config configs/arm-b1-dspark-k5.yml
-          python3 check_config.py --allow-placeholders --config configs/arm-b2-block-rej.yml
-          python3 check_config.py --allow-placeholders --config configs/arm-b3-dspark-k4.yml
-          python3 check_config.py --allow-placeholders --config configs/arm-b4-dspark-k7.yml
-          python3 check_config.py --allow-placeholders --config configs/arm-b5-dynamic-sd.yml
-          python3 check_config.py --allow-placeholders --config configs/arm-c1-1m-bf16.yml
+          python3 check_config.py --config tinfoil-config.yml
+          python3 check_config.py --config configs/arm-a-stock.yml
+          python3 check_config.py --config configs/arm-b1-dspark-k5.yml
+          python3 check_config.py --config configs/arm-b2-block-rej.yml
+          python3 check_config.py --config configs/arm-b3-dspark-k4.yml
+          python3 check_config.py --config configs/arm-b4-dspark-k7.yml
+          python3 check_config.py --config configs/arm-b5-dynamic-sd.yml
+          python3 check_config.py --config configs/arm-c1-1m-bf16.yml
           git diff --exit-code -- tinfoil-config.yml configs/
 
       - name: Reclaim runner disk for the vLLM image

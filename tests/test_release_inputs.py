@@ -26,7 +26,7 @@ def materialize(config_text: str, *, pin_image: bool = False) -> str:
 
 
 class ReleaseInputs(unittest.TestCase):
-    def test_all_committed_configs_pass_in_placeholder_and_materialized_modes(self):
+    def test_all_committed_configs_pass_strict_and_pinned_modes(self):
         configs = [
             (ROOT / "tinfoil-config.yml", "arm-a"),
             (ROOT / "configs" / "arm-a-stock.yml", "arm-a"),
@@ -41,10 +41,8 @@ class ReleaseInputs(unittest.TestCase):
             with self.subTest(config=path.name, variant=variant):
                 self.assertEqual(check_config.detect_variant(path), variant)
                 raw = path.read_text(encoding="utf-8")
-                check_config.check(raw, allow_placeholders=True, variant=variant)
-                with self.assertRaises(ValueError):
-                    check_config.check(raw, allow_placeholders=False, variant=variant)
-                check_config.check(materialize(raw), allow_placeholders=False, variant=variant)
+                self.assertNotIn(check_config.PLACEHOLDER_PREFIX, raw)
+                check_config.check(raw, allow_placeholders=False, variant=variant)
                 check_config.check(
                     materialize(raw, pin_image=True),
                     require_pinned_image=True,

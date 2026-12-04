@@ -27,7 +27,7 @@ Tinfoil Confidential Compute (NVIDIA B300 SM103, 4× GPU, TP=4) serving image an
 
 ```bash
 PYTHONDONTWRITEBYTECODE=1 python3 -m unittest discover -s tests -v
-python3 check_config.py --allow-placeholders --config tinfoil-config.yml
+python3 check_config.py --config tinfoil-config.yml
 ```
 
 See [STAGING_RUNBOOK.md](STAGING_RUNBOOK.md) for the full zero-downtime `i02` cutover, Modelwrap packing, Stage-0 qualification (`scripts/stage0_qualify.py`), and hill-climb protocol.

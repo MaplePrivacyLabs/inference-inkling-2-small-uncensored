@@ -16,7 +16,7 @@ gpus: 4
 models:
 - name: inkling-2-small-uncensored
   repo: benthecarman/Inkling-2-Small-uncensored@71d34fecf8627cb6bb747574141aebb3141933fb
-  mpk: REPLACE_AFTER_MODELWRAP_INKLING_2_SMALL_UNCENSORED_HASH_BYTES_UUID
+  mpk: cac7bb9ae1a4716defc973daeb364bd57426b37e9c2310870b3869435cb57ca5_393711386624_51cc913a-9ff2-524e-8d80-609200308443
   schema: 2
 containers:
 - name: inkling-2-small-uncensored
@@ -54,7 +54,7 @@ containers:
   - DG_JIT_CACHE_DIR: /root/.cache/deep_gemm
   command:
   - --model
-  - /tinfoil/mpk/mpk-REPLACE_AFTER_MODELWRAP_INKLING_2_SMALL_UNCENSORED_HASH
+  - /tinfoil/mpk/mpk-cac7bb9ae1a4716defc973daeb364bd57426b37e9c2310870b3869435cb57ca5
   - --served-model-name
   - inkling-2-small-uncensored
   - --tensor-parallel-size

@@ -13,22 +13,14 @@ Zero-downtime drain of stock DeepSeek V4.1 Flash on `i02.tfinf.maple.ai` (`inf23
 
 ---
 
-## Phase 2: Single `schema: 2` Modelwrap Pack on `inf23` (Safe While `i02` Is Live)
+## Phase 2: Single `schema: 2` Modelwrap Pack on `titanium-7` (`inf23`) — COMPLETE
 
-`benthecarman/Inkling-2-Small-uncensored@71d34fecf8627cb6bb747574141aebb3141933fb` is `366.67 GiB` and bundles `mtp.safetensors` (`3.19 GiB`) inside the same repo — only **one** `schema: 2` pack is required.
+`benthecarman/Inkling-2-Small-uncensored@71d34fecf8627cb6bb747574141aebb3141933fb` (`366.67 GiB`, including bundled `mtp.safetensors`) is packed and verified on `titanium-7` (`8c23cdfd-f84f-43d1-9c25-4e6ddf51277d`):
 
-1. Submit a `schema: 2` Modelwrap job on `inf23` (`8c23cdfd-f84f-43d1-9c25-4e6ddf51277d`) for:
-   - Repo: `benthecarman/Inkling-2-Small-uncensored`
-   - Revision: `71d34fecf8627cb6bb747574141aebb3141933fb`
-   - Schema: `2`
-2. Record the returned tuple `<64-hex-hash>_<bytes>_<uuid>` and substitute both placeholders across `tinfoil-config.yml` and all `configs/arm-*.yml`:
-   - `REPLACE_AFTER_MODELWRAP_INKLING_2_SMALL_UNCENSORED_HASH_BYTES_UUID` → `<tuple>`
-   - `REPLACE_AFTER_MODELWRAP_INKLING_2_SMALL_UNCENSORED_HASH` → `<64-hex-hash>`
-3. Remove `--allow-placeholders` from `.github/workflows/ci.yml` and run strict local checks:
-   ```bash
-   PYTHONDONTWRITEBYTECODE=1 python3 -m unittest discover -s tests -v
-   for f in tinfoil-config.yml configs/arm-*.yml; do python3 check_config.py --config "$f"; done
-   ```
+- **Wrap job:** `ycuhfbyjttzowgxm` (`2026-12-04T05:37:01Z` → `05:48:10Z`, `11m 08s`, `schema: 2`)
+- **Packer digest:** `ghcr.io/tinfoilsh/modelwrap@sha256:714595d190dcb141099b20d178f9cf6e5d16763be53eaba9f9e521167709978f`
+- **MPK tuple:** `cac7bb9ae1a4716defc973daeb364bd57426b37e9c2310870b3869435cb57ca5_393711386624_51cc913a-9ff2-524e-8d80-609200308443`
+- Substituted across `tinfoil-config.yml` and all `configs/arm-*.yml`, with strict `check_config.py` enforcement in `.github/workflows/ci.yml`.
 
 ---
 
