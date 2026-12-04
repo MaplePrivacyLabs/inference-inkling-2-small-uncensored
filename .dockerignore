@@ -1,0 +1,11 @@
+.git
+.github
+tests
+configs
+tinfoil-config.yml
+check_config.py
+README.md
+STAGING_RUNBOOK.md
+scripts/stage0_qualify.py
+__pycache__
+*.pyc
