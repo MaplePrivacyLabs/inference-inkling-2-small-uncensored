@@ -152,6 +152,7 @@ VALID_VARIANTS = (
     "arm-b6",
     "arm-b7",
     "arm-c1",
+    "arm-c2",
 )
 
 VARIANT_SPECS = {
@@ -272,6 +273,21 @@ VARIANT_SPECS = {
             "method": "dspark",
             "num_speculative_tokens": 7,
             "num_speculative_tokens_per_batch_size": [[1, 48, 7], [49, 128, 5], [129, 256, 3], [257, 384, 2]],
+            "draft_sample_method": "probabilistic",
+            "rejection_sample_method": "block",
+            "enable_adaptive_verification": False,
+        },
+        "batch_sharded_sampling": True,
+    },
+    "arm-c2": {
+        "max_model_len": "1048576",
+        "max_num_seqs": "512",
+        "max_num_batched_tokens": "16384",
+        "gpu_memory_utilization": "0.94",
+        "dspark": {
+            "method": "dspark",
+            "num_speculative_tokens": 7,
+            "num_speculative_tokens_per_batch_size": [[1, 48, 7], [49, 128, 5], [129, 256, 3], [257, 384, 2], [385, 512, 1]],
             "draft_sample_method": "probabilistic",
             "rejection_sample_method": "block",
             "enable_adaptive_verification": False,
@@ -495,7 +511,7 @@ def _check_mpk(
 def detect_variant(config_path: Path) -> str:
     name = config_path.name
     mapping = {
-        "tinfoil-config.yml": "arm-c1",
+        "tinfoil-config.yml": "arm-c2",
         "arm-a-stock.yml": "arm-a",
         "arm-b1-dspark-k5.yml": "arm-b1",
         "arm-b2-block-rej.yml": "arm-b2",
@@ -505,6 +521,7 @@ def detect_variant(config_path: Path) -> str:
         "arm-b6-seqs256-block.yml": "arm-b6",
         "arm-b7-dynsd-seqs384-block.yml": "arm-b7",
         "arm-c1-1m-bf16.yml": "arm-c1",
+        "arm-c2-1m-seqs512-dynsd.yml": "arm-c2",
     }
     return mapping.get(name, "arm-a")
 
