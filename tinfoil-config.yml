@@ -1,12 +1,14 @@
-# Arm A (v0.1.0 Control): Hardened CC-safe baseline matching Tinfoil's stock Inkling CLI
-# performance settings (DSpark OFF via --ignore-patterns mtp.safetensors, max-num-seqs 64,
-# max-num-batched-tokens 8192, gpu-memory-utilization 0.90, max-model-len 524288, lossless
-# BF16 KV) on Maple's patched vLLM nightly (3d7020db, CUDA 13.2.1, FlashInfer 0.7.6) with
-# Maple's /metrics bearer guard (MetricsAuthMiddleware), v0.0.1 sidecar, and Tinfoil patches
-# 0011 (KV zeroing) + 0008/0012 (multimodal request isolation).
+# Arm B1 (Primary Hill-Climb Candidate): Native Inkling-2 DSpark (k=5, probabilistic,
+# standard rejection sampling, enable_adaptive_verification=false) + --enable-batch-sharded-sampling
+# (#70342) + --max-num-seqs 128 + --max-num-batched-tokens 16384 + --gpu-memory-utilization 0.92.
 #
-# Use this config for v0.1.0 baseline qualification on i02 before promoting Arm B1
-# (configs/arm-b1-dspark-k5.yml) to v0.2.0.
+# Why k=5:
+# - Captures 82-95% of k=7's accepted tokens under Ben v4's measured per-position DSpark decay
+#   (pos 5-6 contribute only 2-11% on real coding/chat prompts).
+# - Keeps 128 * (1 + 5) = 768 verify rows inside trtllm_bmm._TILES tile 64 (-25% MoE verify
+#   rows vs k=7's 1,024 tile 128).
+# - mtp.safetensors (3.19 GiB) is bundled inside the single schema: 2 MPK pack; vLLM auto-builds
+#   Inkling2DSparkConfig.from_target(hf_config) when --ignore-patterns mtp.safetensors is omitted.
 cvm-version: 0.14.17
 cpus: 56
 memory: 786432
@@ -59,8 +61,6 @@ containers:
   - '4'
   - --load-format
   - fastsafetensors
-  - --ignore-patterns
-  - mtp.safetensors
   - --disable-custom-all-reduce
   - --no-enable-flashinfer-autotune
   - --enable-auto-tool-choice
@@ -81,15 +81,18 @@ containers:
   - --max-model-len
   - '524288'
   - --max-num-seqs
-  - '64'
+  - '128'
   - --max-num-batched-tokens
-  - '8192'
+  - '16384'
   - --enable-prefix-caching
   - --async-scheduling
+  - --enable-batch-sharded-sampling
   - --gpu-memory-utilization
-  - '0.90'
+  - '0.92'
   - --compilation-config
   - '{"pass_config":{"fuse_allreduce_rms":false},"cudagraph_mode":"FULL_AND_PIECEWISE","cudagraph_capture_sizes":[1,2,4,8,16,24,32,48,64,96,128,192,256,384,512,768,1024,1536,2048,4096]}'
+  - --speculative-config
+  - '{"method":"dspark","num_speculative_tokens":5,"draft_sample_method":"probabilistic","rejection_sample_method":"standard","enable_adaptive_verification":false}'
   tmpfs:
     /tmp: size=4g,mode=1777,exec
     /root: size=40g,mode=0700,exec
