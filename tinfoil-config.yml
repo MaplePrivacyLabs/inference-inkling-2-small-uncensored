@@ -14,7 +14,7 @@ models:
   schema: 2
 containers:
 - name: inkling-2-small-uncensored
-  image: "ghcr.io/mapleprivacylabs/inference-inkling-2-small-uncensored:build-required" # source template; the release workflow pins the built digest
+  image: "ghcr.io/mapleprivacylabs/inference-inkling-2-small-uncensored@sha256:617a89a255604826c256e91ce24e3df644c975a8358b3d1418c0acc7ea5bec6f" # v0.13.0
   runtime: nvidia
   read_only: true
   gpus: all
