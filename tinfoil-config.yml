@@ -1,8 +1,7 @@
-# Arm C2 (1M Lossless BF16 Context + 5-Tier Dynamic SD 7/5/3/2/1 + Block Rejection + seqs=512):
-# Pushes Arm C1 (v0.9.0) one rung higher on concurrency (--max-num-seqs 512) with a 5th dynamic
-# SD tier (385..512 -> k=1, only 512*2=1,024 verify rows) to test whether a single 4x B300 CC
-# slice can break 16K-18K+ tok/s while preserving 1M lossless BF16 context and ~260 tok/s/user
-# at low concurrency.
+# Arm C3 (1M Lossless BF16 Context + Greedy Draft + Block Rejection + 4-Tier Dynamic SD + seqs=384):
+# Exact 1-variable A/B against champion Arm C1 (v0.9.0), switching draft_sample_method from
+# "probabilistic" to "greedy" (vLLM default) to eliminate draft_logits HBM allocation and
+# per-step full-vocab HBM traffic (~700 MB/step) while keeping lossless Sun et al. block verification.
 cvm-version: 0.14.17
 cpus: 56
 memory: 786432
@@ -75,7 +74,7 @@ containers:
   - --max-model-len
   - '1048576'
   - --max-num-seqs
-  - '512'
+  - '384'
   - --max-num-batched-tokens
   - '16384'
   - --enable-prefix-caching
@@ -86,7 +85,7 @@ containers:
   - --compilation-config
   - '{"pass_config":{"fuse_allreduce_rms":false},"cudagraph_mode":"FULL_AND_PIECEWISE","cudagraph_capture_sizes":[1,2,4,8,16,24,32,48,64,96,128,192,256,384,512,640,768,1024,1152,1536,2048,3072,4096]}'
   - --speculative-config
-  - '{"method":"dspark","num_speculative_tokens":7,"num_speculative_tokens_per_batch_size":[[1,48,7],[49,128,5],[129,256,3],[257,384,2],[385,512,1]],"draft_sample_method":"probabilistic","rejection_sample_method":"block","enable_adaptive_verification":false}'
+  - '{"method":"dspark","num_speculative_tokens":7,"num_speculative_tokens_per_batch_size":[[1,48,7],[49,128,5],[129,256,3],[257,384,2]],"draft_sample_method":"greedy","rejection_sample_method":"block","enable_adaptive_verification":false}'
   tmpfs:
     /tmp: size=4g,mode=1777,exec
     /root: size=40g,mode=0700,exec
