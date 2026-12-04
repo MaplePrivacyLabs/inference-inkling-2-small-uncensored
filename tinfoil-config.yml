@@ -1,14 +1,6 @@
-# Arm B1 (Primary Hill-Climb Candidate): Native Inkling-2 DSpark (k=5, probabilistic,
-# standard rejection sampling, enable_adaptive_verification=false) + --enable-batch-sharded-sampling
-# (#70342) + --max-num-seqs 128 + --max-num-batched-tokens 16384 + --gpu-memory-utilization 0.92.
-#
-# Why k=5:
-# - Captures 82-95% of k=7's accepted tokens under Ben v4's measured per-position DSpark decay
-#   (pos 5-6 contribute only 2-11% on real coding/chat prompts).
-# - Keeps 128 * (1 + 5) = 768 verify rows inside trtllm_bmm._TILES tile 64 (-25% MoE verify
-#   rows vs k=7's 1,024 tile 128).
-# - mtp.safetensors (3.19 GiB) is bundled inside the single schema: 2 MPK pack; vLLM auto-builds
-#   Inkling2DSparkConfig.from_target(hf_config) when --ignore-patterns mtp.safetensors is omitted.
+# Arm B2 (Block Verification A/B): Identical to Arm B1 except rejection_sample_method="block"
+# (Sun et al. lossless joint block verification) to test acceptance-length lift on Ben v4's
+# slightly shifted attention logits without altering the output distribution.
 cvm-version: 0.14.17
 cpus: 56
 memory: 786432
@@ -92,7 +84,7 @@ containers:
   - --compilation-config
   - '{"pass_config":{"fuse_allreduce_rms":false},"cudagraph_mode":"FULL_AND_PIECEWISE","cudagraph_capture_sizes":[1,2,4,8,16,24,32,48,64,96,128,192,256,384,512,768,1024,1536,2048,4096]}'
   - --speculative-config
-  - '{"method":"dspark","num_speculative_tokens":5,"draft_sample_method":"probabilistic","rejection_sample_method":"standard","enable_adaptive_verification":false}'
+  - '{"method":"dspark","num_speculative_tokens":5,"draft_sample_method":"probabilistic","rejection_sample_method":"block","enable_adaptive_verification":false}'
   tmpfs:
     /tmp: size=4g,mode=1777,exec
     /root: size=40g,mode=0700,exec
