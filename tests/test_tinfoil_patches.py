@@ -24,14 +24,16 @@ index 1111111..2222222 100644
 
 class TinfoilPatchApplier(unittest.TestCase):
     def test_vendored_patches_parse_cleanly(self):
-        for name in (
-            "0008-fail-one-request-on-unusable-multimodal-input.patch",
-            "0012-encode-each-requests-media-in-a-batch-of-its-own.patch",
-        ):
+        expected_min_files = (
+            ("0008-fail-one-request-on-unusable-multimodal-input.patch", 3),
+            ("0012-encode-each-requests-media-in-a-batch-of-its-own.patch", 3),
+            ("0107-upstream-60233-fix-sanitize-message-redos.patch", 1),
+        )
+        for name, min_files in expected_min_files:
             patch_path = ROOT / "patches" / name
             self.assertTrue(patch_path.is_file(), f"Missing vendored patch {name}")
             parsed = apply_tinfoil_patches.parse_unified_diff(patch_path.read_text(encoding="utf-8"))
-            self.assertTrue(len(parsed) >= 3)
+            self.assertGreaterEqual(len(parsed), min_files)
             for rel_path, hunks in parsed:
                 self.assertTrue(rel_path.startswith("vllm/"), rel_path)
                 self.assertTrue(len(hunks) >= 1)
