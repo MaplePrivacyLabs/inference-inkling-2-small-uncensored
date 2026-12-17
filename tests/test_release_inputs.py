@@ -114,6 +114,8 @@ class ReleaseInputs(unittest.TestCase):
         self.assertIn("patch_kv_cache_zeroing.py", dockerfile)
         self.assertIn("0008-fail-one-request-on-unusable-multimodal-input.patch", dockerfile)
         self.assertIn("0012-encode-each-requests-media-in-a-batch-of-its-own.patch", dockerfile)
+        self.assertIn("0107-upstream-60233-fix-sanitize-message-redos.patch", dockerfile)
+        self.assertIn("verify_sanitize_message.py", dockerfile)
         self.assertIn("PYTHONNOUSERSITE=1", dockerfile)
 
 
