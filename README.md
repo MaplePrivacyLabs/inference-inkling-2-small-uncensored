@@ -1,33 +1,21 @@
 # `inference-inkling-2-small-uncensored`
 
-Tinfoil Confidential Compute (NVIDIA B300 SM103, 4× GPU, TP=4) serving image and hill-climb release configurations for **`benthecarman/Inkling-2-Small-uncensored@71d34fecf8627cb6bb747574141aebb3141933fb`** (Ben v4) on Maple's dedicated `i02.tfinf.maple.ai` (`inf23` slice: `56` CPUs, `768 GiB` RAM, `4×` B300).
+Hardened Gen-2 Tinfoil Confidential Compute (`0.15.9+gpu`, `EmbeddedConfigV3`, 4× NVIDIA B300 SM103, `TP=4`) serving image and release configuration for **`benthecarman/Inkling-2-Small-uncensored@71d34fecf8627cb6bb747574141aebb3141933fb`** (`56` CPUs, `768 GiB` RAM, `4×` B300).
 
 ## Highlights
 
-- **Single `schema: 2` Modelwrap pack:** `mtp.safetensors` (`3.19 GiB` DSpark draft head) is bundled inside the `366.67 GiB` checkpoint — no second draft pack needed, zero `--trust-remote-code`.
-- **Recent pinned vLLM nightly (`linux/amd64` digest):** `vllm/vllm-openai:nightly-3d7020db2ea8e435eee38150c48bb758d9e34749@sha256:a57f7e1d94c31e332f8845d5cd4387606521d4bdec7ae7a15c1636c8d6d65078` (CUDA `13.2.1`, FlashInfer `0.7.6` w/ SM103 static tile scheduler fix `ceb7af3`, `#70342` `--enable-batch-sharded-sampling`, `#70200` Lean-verified decode mbarrier fix, `#70246` conv padding fix, `#69297` long tool args, `#70511` `image_pil`).
-- **Full Ergo-parity `/metrics` bearer authentication & privacy hardening:**
-  - Maple's stdlib-only ASGI `maple_metrics_auth.MetricsAuthMiddleware` (`METRICS_API_KEY`) + vLLM native `VLLM_API_KEY` + Tinfoil `v0.0.1` sidecar (`shim.authenticated: false`).
-  - Tinfoil patches **`0011`** (unconditional KV cache block zeroing) + **`0008`** / **`0012`** (multimodal per-request fault & encoder batch isolation), `--allowed-media-domains disabled.invalid`, `VLLM_MAX_IMAGE_PIXELS=13107200`, `VLLM_MAX_MEDIA_REQUEST_DECODE_BYTES=209715200`.
-  - Strict CC-safe invariants enforced by `check_config.py` (`VLLM_CONFIDENTIAL_COMPUTE=1`, `VLLM_DISABLE_UVA=1`, `NCCL_NVLS_ENABLE=0`, `VLLM_ALLREDUCE_USE_FLASHINFER=0`, lossless BF16 KV, `enable_adaptive_verification: false`, `fuse_allreduce_rms: false`, `read_only: true`, omitted `shm_size` for automatic `384 GiB`).
-
-## Hill-Climb Arm Matrix
-
-| Config | Purpose | DSpark | `seqs` / `mbt` / `util` | Max Len |
-| --- | --- | --- | --- | --- |
-| `configs/arm-a-stock.yml` (active `v0.1.0`) | Hardened CC control matching Tinfoil stock CLI perf flags | OFF (`--ignore-patterns mtp.safetensors`) | `64` / `8192` / `0.90` | `512K` |
-| `configs/arm-b1-dspark-k5.yml` (primary candidate) | Native DSpark `k=5` + batch-sharded sampling (`128×6=768` tile-64 sweet spot) | `k=5`, `probabilistic`, `standard` | `128` / `16384` / `0.92` | `512K` |
-| `configs/arm-b2-block-rej.yml` | Lossless Sun et al. block verification A/B | `k=5`, `probabilistic`, `block` | `128` / `16384` / `0.92` | `512K` |
-| `configs/arm-b3-dspark-k4.yml` | Lower verify-row overhead (`640` rows) high-concurrency sweep | `k=4`, `probabilistic`, `standard` | `128` / `16384` / `0.92` | `512K` |
-| `configs/arm-b4-dspark-k7.yml` | Full 7-position draft head (`1,024` rows) peak single-user sweep | `k=7`, `probabilistic`, `standard` | `128` / `16384` / `0.92` | `512K` |
-| `configs/arm-b5-dynamic-sd.yml` | Dynamic batch-size DSpark schedule `[[1,32,7],[33,80,5],[81,128,4]]` | Dynamic `7→5→4`, `probabilistic`, `standard` | `128` / `16384` / `0.92` | `512K` |
-| `configs/arm-c1-1m-bf16.yml` | 1M lossless BF16 KV (`9.08 GiB/GPU` per full-1M session) | `k=5`, `probabilistic`, `standard` | `128` / `16384` / `0.92` | `1M` |
+- **Unified `vllm/vllm-openai:v0.35.0` base (`4cc0dd4cb95e`):** Aligned with Maple's DeepSeek-V4.1-Flash-1214 fleet (`inference-deepseek` and `inference-deepseek-1214-uncensored`), using FlashInfer `0.7.6.post1` and `19` verified zero-fuzz patches (see [`patches/MANIFEST.md`](patches/MANIFEST.md)).
+- **Gen-2 Maple sidecar (`Go 1.27.5`) + `single_use` confined workers:**
+  - Fail-closed dual-key bearer auth (`SIDECAR_AUTH_MODE=dual-key`: `VLLM_API_KEY` on `/v1/*`, `METRICS_API_KEY` on `/metrics`, `/health` exempt; keys stripped from headers and environment before worker launch).
+  - Strict request policy (`SIDECAR_REQUEST_POLICY=strict`, `SIDECAR_REQUEST_ROUTES=chat-completions`) with HMAC `cache_salt` isolation (fail-closed `401` on unsalted chat requests), `/v1/responses` & `/tokenize` removed.
+  - Per-request confined workers (`SIDECAR_WORKER_IDS=unique`, Landlock ABI 5/6, `SINGLE_USE_SECCOMP_REFUSE_UNLISTED=1`, MDWE, non-root `65534:65534` engine).
+  - Track 2 DoS & CVE hardenings: `0015` grammar compilation budgets, `VLLM_MAX_N_SEQUENCES=8`, `--override-generation-config '{"max_new_tokens":131072}'`, `0107` (`CVE-2026-154355` / `vllm#60233` ReDoS), `0108`/`0109` (`#69078`/`#69846` image decode bounds), `0110` (`#70473` short-conv prefix-cache determinism), `0111` (`#73751` incremental JSON tool-arg scan), `0052` (Inkling-2 FA4 attention warmup), and `0063`/`0067` (schema-aware JSON tool-argument types).
+- **Arm C1 winning TP4 recipe (`tinfoil-config.json`):** `1M` lossless BF16 context (`--max-model-len 1048576`, `--gpu-memory-utilization 0.94`), `--max-num-seqs 384`, `--max-num-batched-tokens 16384`, `--enable-batch-sharded-sampling`, 4-tier Dynamic DSpark (`7/5/3/2`, `block` rejection, `enable_adaptive_verification: false`), `VLLM_ALLREDUCE_USE_FLASHINFER=0`.
 
 ## Local Verification
 
 ```bash
+(cd patches && shasum -a 256 -c SHA256SUMS)
 PYTHONDONTWRITEBYTECODE=1 python3 -m unittest discover -s tests -v
-python3 check_config.py --config tinfoil-config.yml
+python3 check_config.py --allow-placeholders --config tinfoil-config.json
 ```
-
-See [STAGING_RUNBOOK.md](STAGING_RUNBOOK.md) for the full zero-downtime `i02` cutover, Modelwrap packing, Stage-0 qualification (`scripts/stage0_qualify.py`), and hill-climb protocol.

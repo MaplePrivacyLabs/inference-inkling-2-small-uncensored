@@ -1,46 +1,109 @@
 # syntax=docker/dockerfile:1.6
-# Reproducible (SOURCE_DATE_EPOCH=0) Tinfoil confidential-compute image for
-# benthecarman/Inkling-2-Small-uncensored (Ben v4) on 4x NVIDIA B300 (SM103).
+# Reproducible (SOURCE_DATE_EPOCH=0) hardened Gen-2 Tinfoil confidential-compute
+# image for benthecarman/Inkling-2-Small-uncensored on 4x NVIDIA B300 (TP4).
 #
-# Base image notes (verified from OCI manifest + upstream commit ancestry):
-# - vllm/vllm-openai:nightly-3d7020db2ea8e435eee38150c48bb758d9e34749 (linux/amd64)
-#   built 2026-12-03T06:25:24Z (CUDA 13.2.1, FlashInfer 0.7.6 with SM103 static
-#   tile scheduler fix ceb7af3, +127 commits ahead of c98998bb4e including
-#   #70342 --enable-batch-sharded-sampling, #70200 Lean-verified decode mbarrier
-#   fix, #70246 conv padding fix, #69297 long tool args, and #70511 image_pil).
-# - Layers Tinfoil's static inference-sidecar (v0.0.1) at /opt/tinfoil/inference-sidecar,
-#   Maple's stdlib-only /metrics bearer guard (maple_metrics_auth.py), Tinfoil's
-#   unconditional KV cache block-zeroing patch (0011 via patch_kv_cache_zeroing.py),
-#   and Tinfoil's multimodal request isolation patches (0008 + 0012) plus the
-#   upstream vLLM #60233 ReDoS fix (0107 / CVE-2026-154355) via apply_tinfoil_patches.py.
-ARG VLLM_BASE_IMAGE=vllm/vllm-openai:nightly-3d7020db2ea8e435eee38150c48bb758d9e34749@sha256:a57f7e1d94c31e332f8845d5cd4387606521d4bdec7ae7a15c1636c8d6d65078
-ARG SIDECAR_IMAGE=ghcr.io/tinfoilsh/inference-sidecar@sha256:65ce23d6560c46a1e8614ede187fcbf9798b267aa33878905b4872404787f47d
+# Architecture & security boundary:
+# - Gen-2 Maple sidecar built from ./sidecar (Go 1.27.5 static binary, based on
+#   tinfoilsh/inference@995511517b32811ff74c358678d82360723ae59a):
+#   * Fail-closed dual-key bearer auth (SIDECAR_AUTH_MODE=dual-key):
+#       VLLM_API_KEY on /v1/*, METRICS_API_KEY on /metrics, /health exempt.
+#     Keys are verified in constant time, stripped from all request headers, and
+#     unset from the process environment before spawning the engine or supervisor
+#     so untrusted workers never hold credentials and vLLM's fail-open
+#     AuthenticationMiddleware never activates.
+#   * Strict request policy (SIDECAR_REQUEST_POLICY=strict,
+#     SIDECAR_REQUEST_ROUTES=chat-completions) with HMAC cache_salt isolation
+#     (fail-closed 401 when a /v1/chat/completions caller omits cache_salt).
+#   * Single-use confined workers (SIDECAR_WORKER_IDS=unique, Landlock ABI 5/6,
+#     seccomp SINGLE_USE_SECCOMP_REFUSE_UNLISTED=1, MDWE, non-root engine 65534:65534).
+#   * Liveness watchdog + SIDECAR_START_LIMIT_MINUTES + SIDECAR_END_PAUSE_SECONDS.
+# - Base image: vllm/vllm-openai:v0.35.0 (linux/amd64, VLLM_BUILD_COMMIT=4cc0dd4cb95e7cbe783e2532778520cfda95b914).
+# - 19 verified zero-fuzz patches (see patches/MANIFEST.md & patches/SHA256SUMS):
+#   * 11 Tinfoil v0.35.0 vllm/ patches: 0008, 0011, 0012, 0013, 0014, 0015, 0017, 0021, 0052, 0063, 0067
+#   * 6 upstream vLLM cherry-picks: 0101 (#69945), 0107 (#60233 / CVE-2026-154355 ReDoS), 0108 (#69078 image size precheck), 0109 (#69846 decoded image bounds), 0110 (#70473 Inkling short-conv prefix-cache determinism), 0111 (#73751 incremental JSON tool-arg scan)
+#   * 2 Tinfoil FlashInfer 0.7.6.post1 patches: flashinfer/0007, flashinfer/0016
 
-FROM ${SIDECAR_IMAGE} AS sidecar
+ARG GO_BUILDER_IMAGE=golang:1.27.5-alpine@sha256:373193bcdbf03ded14f4fce730caddd5fd877bebf719d7829c50a75589e45c8d
+ARG VLLM_BASE_IMAGE=vllm/vllm-openai:v0.35.0@sha256:6c27307dbe2b3a583956105529245b6a5d06c69c8892f538a049468321ca06d2
+ARG VLLM_BASE_COMMIT=4cc0dd4cb95e7cbe783e2532778520cfda95b914
+
+FROM ${GO_BUILDER_IMAGE} AS sidecar
+WORKDIR /src
+COPY sidecar/go.mod sidecar/go.sum sidecar/*.go ./
+COPY sidecar/policy/ policy/
+ENV GOTOOLCHAIN=local
+RUN CGO_ENABLED=0 go build -mod=readonly -trimpath -buildvcs=false \
+    -ldflags="-s -w -buildid=" -o /inference-sidecar .
+
 FROM ${VLLM_BASE_IMAGE}
 
-# /root is a writable exec tmpfs at runtime, so Python must not import
-# user site-packages from it (PYTHONNOUSERSITE=1).
+ARG VLLM_BASE_COMMIT
+RUN test "$VLLM_BUILD_COMMIT" = "$VLLM_BASE_COMMIT"
+
+# /home/model is writable scratch at runtime, so Python must never import user
+# site-packages from it (PYTHONNOUSERSITE=1). Disable outbound stats/downloads.
 ENV PYTHONNOUSERSITE=1 \
     VLLM_CONFIDENTIAL_COMPUTE=1 \
     VLLM_DISABLE_UVA=1 \
     HF_HUB_OFFLINE=1 \
-    FLASHINFER_NO_DOWNLOAD=1
+    FLASHINFER_NO_DOWNLOAD=1 \
+    VLLM_NO_USAGE_STATS=1
 
-COPY maple_metrics_auth.py scripts/install_metrics_auth.py scripts/patch_kv_cache_zeroing.py scripts/apply_tinfoil_patches.py scripts/verify_sanitize_message.py /tmp/
+COPY scripts/apply_tinfoil_patches.py scripts/verify_sanitize_message.py /tmp/
 COPY patches/0008-fail-one-request-on-unusable-multimodal-input.patch \
+     patches/0011-clear-every-newly-allocated-cache-block.patch \
      patches/0012-encode-each-requests-media-in-a-batch-of-its-own.patch \
+     patches/0013-share-the-tokenizer-pool-when-it-is-deep-copied.patch \
+     patches/0014-wait-for-a-graph-captures-stream-before-it-ends.patch \
+     patches/0015-bound-the-time-a-requests-grammar-may-take.patch \
+     patches/0017-time-speculative-steps-with-events-that-stay-timeable.patch \
+     patches/0021-fail-a-start-that-must-find-its-kernel-choices.patch \
+     patches/0052-inkling2-warm-up-the-attention-kernels-requests-use.patch \
+     patches/0063-keep-the-type-of-a-tool-argument-its-schema-admits.patch \
+     patches/0067-follow-a-reference-to-the-schema-of-a-nested-tool-argument.patch \
+     patches/0101-upstream-69945-fix-cuda-fallback-under-cc.patch \
      patches/0107-upstream-60233-fix-sanitize-message-redos.patch \
+     patches/0108-upstream-69078-validate-image-file-sizes-before-loading.patch \
+     patches/0109-upstream-69846-harden-decoded-image-size-checks.patch \
+     patches/0110-upstream-70473-inkling-short-conv-prefix-cache-determinism.patch \
+     patches/0111-upstream-73751-scan-json-wrapped-tool-args-incrementally.patch \
      /tmp/patches/
-RUN python3 -B /tmp/install_metrics_auth.py && \
-    python3 -B /tmp/patch_kv_cache_zeroing.py && \
-    python3 -B /tmp/apply_tinfoil_patches.py \
+COPY patches/flashinfer/0007-flashinfer-globaltimer-include.patch \
+     patches/flashinfer/0016-keep-the-profiling-graph-pool-in-use-during-a-tuning-pass.patch \
+     /tmp/patches/flashinfer/
+
+RUN python3 -B /tmp/apply_tinfoil_patches.py --recompile \
       /tmp/patches/0008-fail-one-request-on-unusable-multimodal-input.patch \
+      /tmp/patches/0011-clear-every-newly-allocated-cache-block.patch \
       /tmp/patches/0012-encode-each-requests-media-in-a-batch-of-its-own.patch \
-      /tmp/patches/0107-upstream-60233-fix-sanitize-message-redos.patch && \
-    python3 -c "import inspect, py_compile; from vllm.entrypoints.serve.exception_handling import utils; py_compile.compile(inspect.getsourcefile(utils), doraise=True)" && \
+      /tmp/patches/0013-share-the-tokenizer-pool-when-it-is-deep-copied.patch \
+      /tmp/patches/0014-wait-for-a-graph-captures-stream-before-it-ends.patch \
+      /tmp/patches/0015-bound-the-time-a-requests-grammar-may-take.patch \
+      /tmp/patches/0017-time-speculative-steps-with-events-that-stay-timeable.patch \
+      /tmp/patches/0021-fail-a-start-that-must-find-its-kernel-choices.patch \
+      /tmp/patches/0052-inkling2-warm-up-the-attention-kernels-requests-use.patch \
+      /tmp/patches/0063-keep-the-type-of-a-tool-argument-its-schema-admits.patch \
+      /tmp/patches/0067-follow-a-reference-to-the-schema-of-a-nested-tool-argument.patch \
+      /tmp/patches/0101-upstream-69945-fix-cuda-fallback-under-cc.patch \
+      /tmp/patches/0107-upstream-60233-fix-sanitize-message-redos.patch \
+      /tmp/patches/0108-upstream-69078-validate-image-file-sizes-before-loading.patch \
+      /tmp/patches/0109-upstream-69846-harden-decoded-image-size-checks.patch \
+      /tmp/patches/0110-upstream-70473-inkling-short-conv-prefix-cache-determinism.patch \
+      /tmp/patches/0111-upstream-73751-scan-json-wrapped-tool-args-incrementally.patch \
+      /tmp/patches/flashinfer/0007-flashinfer-globaltimer-include.patch \
+      /tmp/patches/flashinfer/0016-keep-the-profiling-graph-pool-in-use-during-a-tuning-pass.patch && \
     python3 -B /tmp/verify_sanitize_message.py && \
-    rm -rf /tmp/install_metrics_auth.py /tmp/patch_kv_cache_zeroing.py /tmp/apply_tinfoil_patches.py /tmp/verify_sanitize_message.py /tmp/maple_metrics_auth.py /tmp/patches
+    rm -rf /tmp/apply_tinfoil_patches.py /tmp/verify_sanitize_message.py /tmp/patches
+
+COPY launch.py /opt/tinfoil/launch.py
+COPY single_use/ /opt/tinfoil/single_use/
+
+# Pre-compile /opt/tinfoil bytecode and vLLM's model registry cache so read-only
+# startups do not spawn a second model-inspection process or write into /opt.
+RUN python3 -m compileall -q --invalidation-mode unchecked-hash /opt/tinfoil && \
+    VLLM_CACHE_ROOT=/opt/tinfoil/vllm-cache python3 -c \
+      "from vllm.model_executor.models.registry import ModelRegistry; ModelRegistry.fill_model_info_cache()" && \
+    chmod -R a+rX /opt/tinfoil
 
 COPY --from=sidecar /inference-sidecar /opt/tinfoil/inference-sidecar
-ENTRYPOINT ["/opt/tinfoil/inference-sidecar", "vllm", "serve"]
+ENTRYPOINT ["python3", "-I", "/opt/tinfoil/launch.py"]

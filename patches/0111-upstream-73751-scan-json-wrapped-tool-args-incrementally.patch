@@ -1,0 +1,513 @@
+# Upstream backport: vllm-project/vllm#73751 (8498899ac1ddb5e1a2910d3e0fbf0c01d6006b13)
+# with helper extraction & streamed-prefix guard from vllm-project/vllm#72841 (a86a7c071617)
+# Re-anchored onto v0.35.0 (4cc0dd4cb95e) + Tinfoil patches 0063 & 0067 (vllm/ files only).
+diff --git a/vllm/parser/engine/parser_engine.py b/vllm/parser/engine/parser_engine.py
+index 839b16b..4b280c1 100644
+--- a/vllm/parser/engine/parser_engine.py
++++ b/vllm/parser/engine/parser_engine.py
+@@ -31,6 +31,7 @@ from vllm.parser.engine.parser_engine_config import (
+     ParserState,
+ )
+ from vllm.parser.engine.streaming_parser_engine import StreamingParserEngine
++from vllm.parser.utils import JsonMemberScan
+ from vllm.renderers.chat_utils import get_tool_call_id_type, make_tool_call_id
+ from vllm.tool_parsers.schema_types import _schema_types
+ from vllm.tool_parsers.utils import (
+@@ -98,6 +99,7 @@ class ToolCallSlot:
+         "name",
+         "_args_parts",
+         "_args_joined",
++        "_args_joined_parts",
+         "name_sent",
+         "string_keys",
+         "_streamed_parts",
+@@ -107,13 +109,15 @@ class ToolCallSlot:
+         "_name_window",
+         "_name_parts_seen",
+         "_json_name",
++        "arg_scan",
+     )
+ 
+     def __init__(self) -> None:
+         self.id: str = ""
+         self.name: str = ""
+         self._args_parts: list[str] = []
+-        self._args_joined: str | None = ""
++        self._args_joined = ""
++        self._args_joined_parts = 0
+         self.name_sent: bool = False
+         self.string_keys: set[str] | None = None
+         self._streamed_parts: list[str] = []
+@@ -123,16 +127,23 @@ class ToolCallSlot:
+         self._name_window = ""
+         self._name_parts_seen = 0
+         self._json_name: str | None = None
++        self.arg_scan: JsonMemberScan | None = None
+ 
+     @property
+     def args(self) -> str:
+-        if self._args_joined is None:
+-            self._args_joined = "".join(self._args_parts)
++        # Join only the parts appended since the last call.
++        text, self._args_joined_parts = self.args_since(self._args_joined_parts)
++        if text:
++            self._args_joined += text
+         return self._args_joined
+ 
+     def append_args(self, value: str) -> None:
+         self._args_parts.append(value)
+-        self._args_joined = None
++
++    def args_since(self, parts_seen: int) -> tuple[str, int]:
++        """The args appended after the first `parts_seen` parts, and the
++        part count to pass next time."""
++        return "".join(self._args_parts[parts_seen:]), len(self._args_parts)
+ 
+     def search_name(self, pattern: re.Pattern[str]) -> str | None:
+         """Group 1 of the leftmost `pattern` match in the args, or `None`.
+@@ -231,6 +242,7 @@ class ParserEngine(Parser):
+         )
+         self._arg_structural_chars = parser_engine_config.arg_structural_chars
+         self._arg_value_extender = parser_engine_config.arg_value_extender
++        self._arg_member_key = parser_engine_config.arg_member_key
+         self._stream_arg_deltas = parser_engine_config.stream_arg_deltas
+         self._strip_trailing_reasoning_ws = (
+             parser_engine_config.strip_trailing_reasoning_whitespace
+@@ -503,6 +515,19 @@ class ParserEngine(Parser):
+                 last_colon = i
+                 last_key = pending_key
+                 pending_key = None
++        return ParserEngine._safe_arg_prefix_tail(
++            json_str, last_colon, last_key, string_keys
++        )
++
++    @staticmethod
++    def _safe_arg_prefix_tail(
++        json_str: str,
++        last_colon: int,
++        last_key: str | None,
++        string_keys: set[str] | None,
++    ) -> tuple[str, bool]:
++        """`_safe_arg_prefix` given the index and key of the last top-level
++        colon of *json_str*."""
+         if last_colon < 0:
+             return "", False
+         end = last_colon + 1
+@@ -544,14 +569,16 @@ class ParserEngine(Parser):
+                 streamable.add(key)
+         return streamable
+ 
+-    def _fix_arg_types(self, args_json: str, func_name: str) -> str:
++    def _fix_arg_types(self, args_json: str, func_name: str, streamed: str = "") -> str:
+         """Correct parameter types using the tool schema.
+ 
+         String values are coerced via `coerce_to_schema_type`.
+         Nested objects and arrays are recursed into when the schema
+         defines `properties` or `items`.  Without a schema, values
+         stay as strings.  A value decoded as another type stays as
+-        decoded unless its schema admits other types only.
++        decoded unless its schema admits other types only.  *args_json*
++        is kept when the corrected JSON would rewrite `streamed`, the
++        JSON already sent for this call.
+         """
+         if not self._tools or not func_name:
+             return args_json
+@@ -570,7 +597,9 @@ class ParserEngine(Parser):
+         _, changed = self._coerce_dict(args, properties, parameters, {})
+ 
+         if changed:
+-            return json.dumps(args, ensure_ascii=False)
++            fixed = json.dumps(args, ensure_ascii=False)
++            if fixed.startswith(streamed):
++                return fixed
+         return args_json
+ 
+     def _is_valid_tool_name(self, name: str) -> bool:
+@@ -1203,11 +1232,47 @@ class ParserEngine(Parser):
+ 
+     # ── Arg conversion helpers ─────────────────────────────────────────
+ 
++    def _arg_scan(self, slot: ToolCallSlot) -> JsonMemberScan | None:
++        if self._arg_member_key is None:
++            return None
++        if slot.arg_scan is None:
++            slot.arg_scan = JsonMemberScan(self._arg_member_key)
++        scan = slot.arg_scan
++        text, scan.parts_seen = slot.args_since(scan.parts_seen)
++        scan.feed(text)
++        return scan
++
++    def _streaming_args_json(self, slot: ToolCallSlot) -> tuple[str, bool]:
++        """The converted args of a streaming call, and False when they are
++        known to be incomplete JSON (so type coercion cannot apply)."""
++        scan = self._arg_scan(slot)
++        if scan is not None:
++            return scan.span(slot.args) or "", scan.end >= 0
++        assert self._arg_converter is not None
++        return self._arg_converter(slot.args, True), True
++
++    def _safe_streaming_prefix(
++        self, slot: ToolCallSlot, current_json: str
++    ) -> tuple[str, bool]:
++        scan = slot.arg_scan
++        if scan is not None and current_json is scan.last_span:
++            return self._safe_arg_prefix_tail(
++                current_json, scan.last_colon, scan.last_key, slot.string_keys
++            )
++        return self._safe_arg_prefix(current_json, slot.string_keys)
++
++    def _new_value_extender(self, slot: ToolCallSlot) -> ArgValueExtender | None:
++        scan = self._arg_scan(slot)
++        if scan is not None:
++            return scan.extender()
++        assert self._arg_value_extender is not None
++        return self._arg_value_extender(slot.args)
++
+     def _hold_open_value(self, slot) -> None:
+         # Nothing has streamed yet, so the open value is the first one.
+         # Hold it with the extender until its tag closes.
+         if self._arg_value_extender is not None and not slot.streamed_json:
+-            slot.extend_open_value = self._arg_value_extender(slot.args)
++            slot.extend_open_value = self._new_value_extender(slot)
+             slot.open_value_streams = False
+ 
+     def _compute_arg_delta(self, idx: int, raw_delta: str) -> str | None:
+@@ -1232,7 +1297,7 @@ class ParserEngine(Parser):
+             return None
+ 
+         try:
+-            current_json = converter(slot.args, True)
++            current_json, maybe_complete = self._streaming_args_json(slot)
+         except (json.JSONDecodeError, ValueError, TypeError):
+             logger.debug("arg converter failed (streaming): %s", slot.args[:80])
+             return None
+@@ -1241,11 +1306,13 @@ class ParserEngine(Parser):
+             self._hold_open_value(slot)
+             return None
+ 
+-        if slot.name:
+-            current_json = self._fix_arg_types(current_json, slot.name)
++        if slot.name and maybe_complete:
++            current_json = self._fix_arg_types(
++                current_json, slot.name, slot.streamed_json
++            )
+ 
+         prev = slot.streamed_json
+-        safe_json, value_streams = self._safe_arg_prefix(current_json, slot.string_keys)
++        safe_json, value_streams = self._safe_streaming_prefix(slot, current_json)
+ 
+         if not safe_json:
+             self._hold_open_value(slot)
+@@ -1254,14 +1321,14 @@ class ParserEngine(Parser):
+             if self._arg_value_extender is not None:
+                 # A repeated key replaced a streamed value. Deltas that only
+                 # extend the new value skip the conversion until it closes.
+-                slot.extend_open_value = self._arg_value_extender(slot.args)
++                slot.extend_open_value = self._new_value_extender(slot)
+                 slot.open_value_streams = False
+             return None
+ 
+         slot.streamed_json = safe_json
+         if self._arg_value_extender is not None:
+             # Deltas that only extend the open value skip the conversion above.
+-            slot.extend_open_value = self._arg_value_extender(slot.args)
++            slot.extend_open_value = self._new_value_extender(slot)
+             slot.open_value_streams = value_streams
+         return safe_json[len(prev) :] or None
+ 
+@@ -1278,7 +1345,7 @@ class ParserEngine(Parser):
+             return None
+ 
+         if final_json:
+-            final_json = self._fix_arg_types(final_json, slot.name)
++            final_json = self._fix_arg_types(final_json, slot.name, slot.streamed_json)
+ 
+         prev = slot.streamed_json
+         if final_json and len(final_json) > len(prev):
+diff --git a/vllm/parser/engine/parser_engine_config.py b/vllm/parser/engine/parser_engine_config.py
+index 4228a4d..ebf9f40 100644
+--- a/vllm/parser/engine/parser_engine_config.py
++++ b/vllm/parser/engine/parser_engine_config.py
+@@ -119,6 +119,14 @@ class ParserEngineConfig:
+     # a terminal prefix. Requires ``arg_converter`` and ``stream_arg_deltas``.
+     arg_value_extender: Callable[[str], ArgValueExtender | None] | None = None
+ 
++    # Key of the object-valued member that holds the arguments in a JSON
++    # tool-call wrapper, for an ``arg_converter`` that returns that member's
++    # span from ``extract_json_member_object`` and an ``arg_value_extender``
++    # that is ``json_member_value_extender`` for the same key. When set, the
++    # engine scans each streamed call incrementally instead of re-running
++    # both over the whole call on every delta.
++    arg_member_key: str | None = None
++
+     # Special tokens exempt from auto-drop but not state-machine terminals.
+     preserve_tokens: frozenset[str] = field(default_factory=frozenset)
+ 
+diff --git a/vllm/parser/inkling.py b/vllm/parser/inkling.py
+index 28978eb..b05ce85 100644
+--- a/vllm/parser/inkling.py
++++ b/vllm/parser/inkling.py
+@@ -44,12 +44,11 @@ from vllm.parser.abstract_parser import structured_outputs_to_format
+ from vllm.parser.engine.events import EventType
+ from vllm.parser.engine.parser_engine import ParserEngine
+ from vllm.parser.engine.parser_engine_config import (
+-    ArgValueExtender,
+     ParserEngineConfig,
+     ParserState,
+     Transition,
+ )
+-from vllm.parser.utils import extract_json_member_object
++from vllm.parser.utils import extract_json_member_object, json_member_value_extender
+ from vllm.renderers.inkling_encoding import (
+     AUDIO_END,
+     CONTENT_AUDIO_INPUT,
+@@ -121,65 +120,7 @@ def _inkling_arg_converter(raw_args: str, partial: bool) -> str:
+     return span
+ 
+ 
+-def _inkling_arg_value_extender(raw_args: str) -> ArgValueExtender | None:
+-    """Extend the open trailing value of the `args` object until it closes.
+-
+-    `_inkling_arg_converter` returns a verbatim span of `raw_args`, so while
+-    the last member value is open every delta appends to the converted JSON
+-    as is: a string streams it, other values are held by the engine without
+-    re-running the converter. Returns None before the value starts, so the
+-    converter decides whether a string value may stream.
+-    """
+-    span = extract_json_member_object(raw_args, "args")
+-    if span is None:
+-        return None
+-    depth = 0
+-    in_string = escape = in_value = False
+-    for ch in span:
+-        if in_string:
+-            if escape:
+-                escape = False
+-            elif ch == "\\":
+-                escape = True
+-            elif ch == '"':
+-                in_string = False
+-        elif ch == '"':
+-            in_string = True
+-        elif ch in "{[":
+-            depth += 1
+-        elif ch in "}]":
+-            depth -= 1
+-        elif depth == 1 and ch in ":,":
+-            in_value = ch == ":"
+-    if depth < 1 or not in_value or span[-1] in ": \t\r\n":
+-        return None
+-    is_string = in_string and depth == 1
+-
+-    def extend(delta: str) -> str | None:
+-        nonlocal depth, in_string, escape
+-        for ch in delta:
+-            if in_string:
+-                if escape:
+-                    escape = False
+-                elif ch == "\\":
+-                    escape = True
+-                elif ch == '"':
+-                    in_string = False
+-                    if is_string:
+-                        return None
+-            elif ch == '"':
+-                in_string = True
+-            elif ch in "{[":
+-                depth += 1
+-            elif ch in "}]":
+-                depth -= 1
+-                if depth <= 1:
+-                    return None
+-            elif depth == 1 and ch in ", \t\r\n":
+-                return None
+-        return delta
+-
+-    return extend
++_inkling_arg_value_extender = functools.partial(json_member_value_extender, key="args")
+ 
+ 
+ @functools.cache
+@@ -307,6 +248,7 @@ def inkling_config() -> ParserEngineConfig:
+         transitions=transitions,
+         arg_converter=_inkling_arg_converter,
+         arg_value_extender=_inkling_arg_value_extender,
++        arg_member_key="args",
+         stream_arg_deltas=True,
+         tool_args_json=True,
+         strip_trailing_reasoning_whitespace=True,
+diff --git a/vllm/parser/utils.py b/vllm/parser/utils.py
+index 4a771be..725ca43 100644
+--- a/vllm/parser/utils.py
++++ b/vllm/parser/utils.py
+@@ -2,6 +2,7 @@
+ # SPDX-FileCopyrightText: Copyright contributors to the vLLM project
+ 
+ from collections.abc import Iterable, Sequence
++from typing import TYPE_CHECKING
+ 
+ from openai.types.responses import ResponseFunctionToolCall
+ 
+@@ -12,6 +13,9 @@ from vllm.entrypoints.openai.responses.protocol import (
+ )
+ from vllm.renderers.chat_utils import ChatCompletionMessageParam
+ 
++if TYPE_CHECKING:
++    from vllm.parser.engine.parser_engine_config import ArgValueExtender
++
+ 
+ def count_tool_calls(tool_calls: object) -> int:
+     if tool_calls is None:
+@@ -148,3 +152,152 @@ def extract_json_member_object(raw: str, key: str) -> str | None:
+         elif ch in "}]":
+             depth -= 1
+     return None
++
++
++def json_member_value_extender(raw_args: str, key: str) -> "ArgValueExtender | None":
++    """Extend the open trailing value of the `key` object until it closes.
++
++    For an `arg_converter` that returns the verbatim span of `key` from
++    `extract_json_member_object`: while the last member value is open every
++    delta appends to the converted JSON as is, so a string streams it and other
++    values are held by the engine without re-running the converter. Returns
++    None before the value starts, so the converter decides whether a string
++    value may stream.
++    """
++    scan = JsonMemberScan(key)
++    scan.feed(raw_args)
++    return scan.extender()
++
++
++def _open_value_extender(
++    depth: int, in_string: bool, escape: bool
++) -> "ArgValueExtender":
++    is_string = in_string and depth == 1
++
++    def extend(delta: str) -> str | None:
++        nonlocal depth, in_string, escape
++        for ch in delta:
++            if in_string:
++                if escape:
++                    escape = False
++                elif ch == "\\":
++                    escape = True
++                elif ch == '"':
++                    in_string = False
++                    if is_string:
++                        return None
++            elif ch == '"':
++                in_string = True
++            elif ch in "{[":
++                depth += 1
++            elif ch in "}]":
++                depth -= 1
++                if depth <= 1:
++                    return None
++            elif depth == 1 and ch in ", \t\r\n":
++                return None
++        return delta
++
++    return extend
++
++
++class JsonMemberScan:
++    """Scan a `{..., "<key>": {...}}` tool-call wrapper as it grows.
++
++    Each character is read once. The state gives what
++    `extract_json_member_object`, `json_member_value_extender` and
++    `ParserEngine._safe_arg_prefix` derive by rescanning the whole text.
++    """
++
++    def __init__(self, key: str) -> None:
++        self.key = key
++        self.parts_seen = self.pos = self.depth = self.obj_depth = 0
++        self.value_start = self.end = self.last_colon = -1
++        self.in_string = self.escape = self.after_colon = False
++        self.error = self.in_value = False
++        self.str_parts: list[str] | None = None
++        self.last_string: str | None = None
++        self.last_key: str | None = None
++        self.pending_key: str | None = None
++        self.last_char = ""
++        self.last_span: str | None = None
++
++    def feed(self, text: str) -> None:
++        for ch in text:
++            i = self.pos
++            self.pos += 1
++            if self.error or self.end >= 0:
++                continue
++            in_value = self.value_start >= 0
++            if not in_value and self.after_colon:
++                if ch in _JSON_WS:
++                    continue
++                if ch != "{":
++                    self.error = True
++                    continue
++                self.value_start, self.depth, in_value = i, 0, True
++            if self.escape:
++                self.escape = False
++            elif self.in_string:
++                if ch == "\\":
++                    self.escape = True
++                elif ch == '"':
++                    self.in_string = False
++                    if self.str_parts is not None:
++                        closed = "".join(self.str_parts)
++                        self.str_parts = None
++                        if in_value:
++                            self.pending_key = closed
++                        else:
++                            self.last_string = closed
++                    continue
++            elif ch == '"':
++                self.in_string = True
++                self.str_parts = [] if self.depth == 1 else None
++                continue
++            elif ch in "{[":
++                self.depth += 1
++                self.obj_depth += ch == "{" and in_value
++            elif ch in "}]":
++                self.depth -= 1
++                if ch == "}" and in_value:
++                    self.obj_depth -= 1
++                    if self.obj_depth == 0:
++                        self.end = i + 1
++            elif self.depth == 1 and ch in ":,":
++                if not in_value:
++                    self.after_colon = ch == ":" and self.last_string == self.key
++                else:
++                    self.in_value = ch == ":"
++                    if self.in_value:
++                        self.last_colon = i - self.value_start
++                        self.last_key, self.pending_key = self.pending_key, None
++            if self.str_parts is not None:
++                self.str_parts.append(ch)
++            if in_value:
++                self.last_char = ch
++
++    def span(self, raw: str) -> str | None:
++        """`extract_json_member_object(raw, key)` for the text fed so far."""
++        if self.error:
++            raise ValueError(f"member {self.key!r} must be a JSON object")
++        if self.value_start < 0:
++            return None
++        stop = self.end if self.end >= 0 else self.pos
++        span = self.last_span
++        if span is None or len(span) != stop - self.value_start:
++            span = self.last_span = raw[self.value_start : stop]
++        return span
++
++    def extender(self) -> "ArgValueExtender | None":
++        """`json_member_value_extender(raw, key)` for the text fed so far."""
++        if self.error:
++            raise ValueError(f"member {self.key!r} must be a JSON object")
++        if (
++            self.value_start < 0
++            or self.depth < 1
++            or not self.in_value
++            or self.last_char in ": \t\r\n"
++        ):
++            return None
++        return _open_value_extender(self.depth, self.in_string, self.escape)

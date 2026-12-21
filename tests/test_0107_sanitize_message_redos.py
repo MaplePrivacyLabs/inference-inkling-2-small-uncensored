@@ -16,7 +16,7 @@ sys.path.insert(0, str(ROOT / "scripts"))
 import apply_tinfoil_patches  # noqa: E402
 import verify_sanitize_message  # noqa: E402
 
-# Verbatim vllm/entrypoints/serve/exception_handling/utils.py from nightly-3d7020db2e.
+# Verbatim vllm/entrypoints/serve/exception_handling/utils.py from vLLM v0.35.0 (4cc0dd4cb95e).
 STOCK_UTILS_PY = '''# SPDX-License-Identifier: Apache-2.0
 # SPDX-FileCopyrightText: Copyright contributors to the vLLM project
 
@@ -42,6 +42,7 @@ def _load_sanitize_fn(source: str):
         import regex as regex_mod  # type: ignore[import-not-found]
     except ImportError:
         regex_mod = stdlib_re
+    # Remove the `import regex as re` line when falling back to stdlib `re`.
     exec_source = source.replace("import regex as re", "", 1)
     ns = {"re": regex_mod}
     exec(compile(exec_source, "<sanitize_message_test>", "exec"), ns)
@@ -52,15 +53,18 @@ class Patch0107SanitizeMessageReDoSTests(unittest.TestCase):
     def _patched_source(self) -> str:
         diffs = apply_tinfoil_patches.parse_unified_diff(PATCH_0107.read_text(encoding="utf-8"))
         self.assertEqual(len(diffs), 1)
-        rel_path, hunks = diffs[0]
-        self.assertEqual(rel_path, "vllm/entrypoints/serve/exception_handling/utils.py")
-        patched = apply_tinfoil_patches.apply_hunks_to_text(rel_path, STOCK_UTILS_PY, hunks)
+        self.assertEqual(diffs[0].rel_path, "vllm/entrypoints/serve/exception_handling/utils.py")
+        patched = apply_tinfoil_patches.apply_hunks_to_text(
+            diffs[0].rel_path, STOCK_UTILS_PY, diffs[0].hunks
+        )
         ast.parse(patched)
         return patched
 
-    def test_stock_nightly_flagged_as_vulnerable_by_verifier(self):
+    def test_stock_v035_flagged_as_vulnerable_by_verifier(self):
         with self.assertRaises(AssertionError):
-            verify_sanitize_message.verify_source_and_behavior(STOCK_UTILS_PY, lambda s: s)
+            verify_sanitize_message.verify_source_and_behavior(
+                STOCK_UTILS_PY, lambda s: s
+            )
 
     def test_patched_utils_passes_verifier_under_50ms(self):
         patched = self._patched_source()
