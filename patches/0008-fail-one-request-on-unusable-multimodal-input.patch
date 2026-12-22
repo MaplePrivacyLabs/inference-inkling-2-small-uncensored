@@ -12,20 +12,12 @@ Switch: none.
 Upstream: not proposed yet.
 Drop when: upstream fails such a request on its own.
 ---
- .../model_executor/models/voxtral_realtime.py |  10 +-
- vllm/v1/core/sched/scheduler.py               |   7 +
- vllm/v1/outputs.py                            |   4 +
- vllm/v1/worker/gpu/mm/encoder_runner.py       | 141 +++++++++++++++++-
- vllm/v1/worker/gpu/model_runner.py            |   2 +
- .../gpu/model_states/encoder_decoder.py       | 118 +++++++++++++--
- vllm/v1/worker/gpu/model_states/interface.py  |   9 +-
- 7 files changed, 275 insertions(+), 16 deletions(-)
-
 
 diff --git a/vllm/model_executor/models/voxtral_realtime.py b/vllm/model_executor/models/voxtral_realtime.py
+index be65f718a5..e1d9fb1d6c 100644
 --- a/vllm/model_executor/models/voxtral_realtime.py
 +++ b/vllm/model_executor/models/voxtral_realtime.py
-@@ -352,7 +352,15 @@
+@@ -352,7 +352,15 @@ class VoxtralRealtimeGeneration(VoxtralForConditionalGeneration, SupportsRealtim
                  device=input_ids.device,
              )
          mm_embeds_flat = _flatten_embeddings(multimodal_embeddings)
@@ -43,9 +35,10 @@ diff --git a/vllm/model_executor/models/voxtral_realtime.py b/vllm/model_executo
      def forward(
          self,
 diff --git a/vllm/v1/core/sched/scheduler.py b/vllm/v1/core/sched/scheduler.py
+index e27b0ab855..2786936105 100644
 --- a/vllm/v1/core/sched/scheduler.py
 +++ b/vllm/v1/core/sched/scheduler.py
-@@ -2436,6 +2436,7 @@
+@@ -2436,6 +2436,7 @@ class Scheduler(SchedulerInterface):
          self._emit_dropped_streaming_updates(outputs)
          spec_decoding_stats: SpecDecodingStats | None = None
  
@@ -53,18 +46,18 @@ diff --git a/vllm/v1/core/sched/scheduler.py b/vllm/v1/core/sched/scheduler.py
          failed_kv_load_req_ids: set[str] = set()
          if kv_connector_output and kv_connector_output.failed_recving:
              failed_kv_load_req_ids.update(
-@@ -2480,6 +2481,10 @@
-                     assert request.num_stale_output_tokens >= 0
+@@ -2481,6 +2482,10 @@ class Scheduler(SchedulerInterface):
              if failed_kv_load_req_ids and req_id in failed_kv_load_req_ids:
                  # skip failed or rescheduled requests from KV load failure
-+                continue
+                 continue
 +            if failed_encoder_req_ids and req_id in failed_encoder_req_ids:
 +                # The step ran on a stand-in for an input the encoder could
 +                # not process; the request is finished with an error below.
-                 continue
++                continue
              if request is None or request.is_finished():
                  # The request is already finished. This can happen if the
-@@ -2738,6 +2743,8 @@
+                 # request is aborted while the model is executing it (e.g.,
+@@ -2738,6 +2743,8 @@ class Scheduler(SchedulerInterface):
          self.encoder_cache_mismatch_reqs.clear()
          if failed_kv_load_req_ids and not self.recompute_kv_load_failures:
              error_req_ids.update(failed_kv_load_req_ids)
@@ -74,9 +67,10 @@ diff --git a/vllm/v1/core/sched/scheduler.py b/vllm/v1/core/sched/scheduler.py
              # An encoder input the connector can no longer obtain. Failing is
              # retryable: re-issuing the request re-runs the encode.
 diff --git a/vllm/v1/outputs.py b/vllm/v1/outputs.py
+index 4b8ccd5894..85dc345c8e 100644
 --- a/vllm/v1/outputs.py
 +++ b/vllm/v1/outputs.py
-@@ -326,6 +326,10 @@
+@@ -326,6 +326,10 @@ class ModelRunnerOutput:
      # Iterations whose GPU timing has completed; see IterationTimer.
      iteration_records: list[SchedulerIterationDetails] = field(default_factory=list)
  
@@ -88,9 +82,10 @@ diff --git a/vllm/v1/outputs.py b/vllm/v1/outputs.py
      def with_kv_conn_output_only(
          kv_connector_output: KVConnectorOutput | None,
 diff --git a/vllm/v1/worker/gpu/mm/encoder_runner.py b/vllm/v1/worker/gpu/mm/encoder_runner.py
+index 73ad28cdff..6a63b953c8 100644
 --- a/vllm/v1/worker/gpu/mm/encoder_runner.py
 +++ b/vllm/v1/worker/gpu/mm/encoder_runner.py
-@@ -12,8 +12,9 @@
+@@ -12,8 +12,9 @@ import torch
  from vllm.logger import init_logger
  from vllm.model_executor.models.interfaces import SupportsMultiModal, supports_realtime
  from vllm.multimodal.encoder_budget import MultiModalBudget
@@ -101,7 +96,7 @@ diff --git a/vllm/v1/worker/gpu/mm/encoder_runner.py b/vllm/v1/worker/gpu/mm/enc
      get_mm_features_in_window,
      group_and_batch_mm_kwargs,
      set_mm_embedding_modality,
-@@ -60,6 +61,10 @@
+@@ -60,6 +61,10 @@ class EncoderRunner:
          self.inputs_embeds = torch.zeros(
              max_num_tokens, hidden_size, dtype=dtype, device=device
          )
@@ -112,7 +107,7 @@ diff --git a/vllm/v1/worker/gpu/mm/encoder_runner.py b/vllm/v1/worker/gpu/mm/enc
  
      def has_cudagraph(self) -> bool:
          return self.cudagraph_manager is not None
-@@ -209,6 +214,119 @@
+@@ -209,6 +214,119 @@ class EncoderRunner:
              encoder_outputs.extend(batch_outputs)
          return [encoder_outputs[i] for i in np.argsort(order)]
  
@@ -232,7 +227,7 @@ diff --git a/vllm/v1/worker/gpu/mm/encoder_runner.py b/vllm/v1/worker/gpu/mm/enc
      @contextmanager
      def timed_encoder_operation(self, request_ids: Collection[str]):
          if not (self.enable_timing and request_ids):
-@@ -272,9 +390,14 @@
+@@ -272,10 +390,15 @@ class EncoderRunner:
          query_start = num_computed_tokens.tolist()
          query_end = (num_computed_tokens + num_scheduled_tokens).tolist()
  
@@ -242,12 +237,13 @@ diff --git a/vllm/v1/worker/gpu/mm/encoder_runner.py b/vllm/v1/worker/gpu/mm/enc
          mm_embeds: list[torch.Tensor] = []
          for i, req_id in enumerate(req_ids):
              if exclude_embeddings is not None and exclude_embeddings[i]:
-+                continue
-+            if req_id in self.unusable_req_ids:
                  continue
++            if req_id in self.unusable_req_ids:
++                continue
  
              cur_query_start = query_start[i]
-@@ -287,6 +410,15 @@
+             cur_query_end = query_end[i]
+@@ -287,6 +410,15 @@ class EncoderRunner:
              lo, hi = get_mm_features_in_window(
                  mm_features, start=cur_query_start, end=cur_query_end
              )
@@ -263,7 +259,7 @@ diff --git a/vllm/v1/worker/gpu/mm/encoder_runner.py b/vllm/v1/worker/gpu/mm/enc
              for idx in range(lo, hi):
                  mm_feature = mm_features[idx]
                  pos_info = mm_feature.mm_position
-@@ -332,6 +464,13 @@
+@@ -332,6 +464,13 @@ class EncoderRunner:
                  )
                  mm_embeds.append(mm_embeds_item)
  
@@ -278,9 +274,10 @@ diff --git a/vllm/v1/worker/gpu/mm/encoder_runner.py b/vllm/v1/worker/gpu/mm/enc
  
      @torch.inference_mode()
 diff --git a/vllm/v1/worker/gpu/model_runner.py b/vllm/v1/worker/gpu/model_runner.py
+index 8b3678ccf2..0c6c168ce3 100644
 --- a/vllm/v1/worker/gpu/model_runner.py
 +++ b/vllm/v1/worker/gpu/model_runner.py
-@@ -2372,6 +2372,7 @@
+@@ -2365,6 +2365,7 @@ class GPUModelRunner(LoRAModelRunnerMixin):
              prompt_logprobs_dict=prompt_logprobs_dict,  # type: ignore[arg-type]
              prompt_token_id_logprobs_dict=prompt_token_id_logprobs_dict,
              cudagraph_stats=cudagraph_stats,
@@ -288,7 +285,7 @@ diff --git a/vllm/v1/worker/gpu/model_runner.py b/vllm/v1/worker/gpu/model_runne
          )
          pending_aux_output = None
          if self.aux_output_connector is not None:
-@@ -2537,6 +2538,7 @@
+@@ -2530,6 +2531,7 @@ class GPUModelRunner(LoRAModelRunnerMixin):
              req_ids=input_batch.req_ids,
              kv_connector_output=kv_connector_output,
              ec_connector_output=ec_connector_output,
@@ -297,9 +294,10 @@ diff --git a/vllm/v1/worker/gpu/model_runner.py b/vllm/v1/worker/gpu/model_runne
          async_output = AsyncPoolingOutput(
              model_runner_output=model_runner_output,
 diff --git a/vllm/v1/worker/gpu/model_states/encoder_decoder.py b/vllm/v1/worker/gpu/model_states/encoder_decoder.py
+index b321add958..a5500efc58 100644
 --- a/vllm/v1/worker/gpu/model_states/encoder_decoder.py
 +++ b/vllm/v1/worker/gpu/model_states/encoder_decoder.py
-@@ -9,6 +9,7 @@
+@@ -9,6 +9,7 @@ import torch.nn as nn
  
  from vllm.config import VllmConfig
  from vllm.config.compilation import CUDAGraphMode
@@ -307,7 +305,7 @@ diff --git a/vllm/v1/worker/gpu/model_states/encoder_decoder.py b/vllm/v1/worker
  from vllm.utils.torch_utils import PIN_MEMORY, async_tensor_h2d
  from vllm.v1.core.single_type_kv_cache_manager import CrossAttentionManager
  from vllm.v1.kv_cache_interface import KVCacheConfig, KVCacheGroup
-@@ -22,6 +23,8 @@
+@@ -22,6 +23,8 @@ from vllm.v1.worker.gpu.model_states.interface import (
  from vllm.v1.worker.gpu.states import RequestState
  from vllm.v1.worker.utils import AttentionGroup
  
@@ -316,7 +314,7 @@ diff --git a/vllm/v1/worker/gpu/model_states/encoder_decoder.py b/vllm/v1/worker
  
  @dataclass
  class EncoderDecoderAttnMetadata(ModelSpecificAttnMetadata):
-@@ -69,6 +72,33 @@
+@@ -69,6 +72,33 @@ class EncoderDecoderModelState(ModelState):
          )
  
          self.encoder_outputs: list[torch.Tensor] = []
@@ -350,7 +348,7 @@ diff --git a/vllm/v1/worker/gpu/model_states/encoder_decoder.py b/vllm/v1/worker
  
      def prepare_inputs_embeds(
          self,
-@@ -82,19 +112,86 @@
+@@ -82,20 +112,87 @@ class EncoderDecoderModelState(ModelState):
              req_encoder_inputs = scheduled_encoder_inputs.get(req_id, [])
              if req_encoder_inputs:
                  encoder_inputs[req_id] = req_encoder_inputs
@@ -381,10 +379,12 @@ diff --git a/vllm/v1/worker/gpu/model_states/encoder_decoder.py b/vllm/v1/worker
              with self.encoder_runner.timed_encoder_operation(encoder_inputs.keys()):
 -                self.encoder_outputs = self.encoder_runner.execute_mm_encoder(mm_kwargs)
 -        else:
+-            # Decode steps: encoder K/V are in cross-attention KV cache.
+-            self.encoder_outputs = []
 +                outputs = self.encoder_runner.execute_mm_encoder(mm_kwargs)
 +        self.encoder_outputs = self._states_for_slots(input_batch, owners, outputs)
-+        return None
-+
+         return None
+ 
 +    def _states_for_slots(
 +        self,
 +        input_batch: InputBatch,
@@ -407,9 +407,7 @@ diff --git a/vllm/v1/worker/gpu/model_states/encoder_decoder.py b/vllm/v1/worker
 +        query_lens = starts[1 : num_reqs + 1] - starts[:num_reqs]
 +        computed = input_batch.seq_lens_cpu_upper_bound[:num_reqs].numpy() - query_lens
 +        if (computed > 0).all():
-             # Decode steps: encoder K/V are in cross-attention KV cache.
--            self.encoder_outputs = []
--        return None
++            # Decode steps: encoder K/V are in cross-attention KV cache.
 +            return []
 +        if outputs:
 +            self.encoder_state_shape = tuple(outputs[0].shape[1:])
@@ -442,10 +440,11 @@ diff --git a/vllm/v1/worker/gpu/model_states/encoder_decoder.py b/vllm/v1/worker
 +                    )
 +            states.extend(own)
 +        return states
- 
++
      def prepare_inputs(
          self, input_batch: InputBatch, req_states: RequestState
-@@ -174,10 +271,7 @@
+     ) -> dict[str, Any]:
+@@ -174,10 +271,7 @@ class EncoderDecoderModelState(ModelState):
          if not for_capture:
              # During normal execution, use actual encoder lengths.
              for i, req_id in enumerate(req_ids):
@@ -458,9 +457,10 @@ diff --git a/vllm/v1/worker/gpu/model_states/encoder_decoder.py b/vllm/v1/worker
              # During CUDA graph capture, use max encoder length so max_seqlen_k
              # is captured with the correct value for cross-attention.
 diff --git a/vllm/v1/worker/gpu/model_states/interface.py b/vllm/v1/worker/gpu/model_states/interface.py
+index daaadc1db3..5f8951df3a 100644
 --- a/vllm/v1/worker/gpu/model_states/interface.py
 +++ b/vllm/v1/worker/gpu/model_states/interface.py
-@@ -219,8 +219,13 @@
+@@ -219,8 +219,13 @@ class ModelState(ABC):
              with self.encoder_runner.timed_encoder_operation(
                  scheduled_encoder_inputs.keys()
              ):

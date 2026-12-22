@@ -1,64 +1,80 @@
-# Two-phase Tinfoil release. Builds the image, pins its digest in the
-# configuration on a release-only commit, tags that commit, then dispatches
-# measurement on the tag.
-name: Tinfoil Release
-run-name: Prepare Tinfoil release ${{ inputs.version }}
+name: Build & Release (Tinfoil 0.15.9+gpu / Gen-2 TP4)
+
+run-name: Build & release ${{ github.ref_name }}
 
 on:
+  push:
+    tags: ["v*"]
   workflow_dispatch:
     inputs:
-      version:
-        description: Stable release version (for example, v0.1.0)
-        required: true
+      tag:
+        description: "Optional GHCR image tag for dev/qualification builds (defaults to sha-<commit>)"
+        required: false
+        default: ""
+        type: string
+      config_file:
+        description: "Config file to pin and canonicalize in the build summary"
+        required: false
+        default: "tinfoil-config.json"
         type: string
 
 concurrency:
-  group: tinfoil-release-prepare-${{ inputs.version }}
+  group: tinfoil-release-${{ github.ref }}
+
+permissions: {}
 
 jobs:
-  build:
+  build-and-attest:
     runs-on: ubuntu-latest
     timeout-minutes: 60
     permissions:
-      contents: read
+      contents: write
       packages: write
-    outputs:
-      digest: ${{ steps.build.outputs.digest }}
-
+      id-token: write
+      attestations: write
+      artifact-metadata: write
+    env:
+      IS_RELEASE_TAG: ${{ github.event_name == 'push' && startsWith(github.ref, 'refs/tags/v') }}
+      IMAGE_TAG: ${{ github.event_name == 'push' && startsWith(github.ref, 'refs/tags/v') && github.ref_name || (inputs.tag != '' && inputs.tag || format('sha-{0}', github.sha)) }}
+      CONFIG_FILE: ${{ inputs.config_file || 'tinfoil-config.json' }}
     steps:
-      - name: Check out the requested commit
+      - name: Check out repository
         uses: actions/checkout@8e8c483db84b4bee98b60c0593521ed34d9990e8 # v6.0.1
         with:
           persist-credentials: false
 
-      - name: Validate the source and the requested version
-        id: release
-        shell: bash
+      - name: Validate image and release tag format
         env:
-          VERSION: ${{ inputs.version }}
-          DEFAULT_BRANCH: ${{ github.event.repository.default_branch }}
+          REF_NAME: ${{ github.ref_name }}
         run: |
-          if [[ "$GITHUB_REF" != "refs/heads/$DEFAULT_BRANCH" ]]; then
-            echo "::error::Run this workflow on the repository's default branch."
+          if [[ ! "$IMAGE_TAG" =~ ^[A-Za-z0-9_][A-Za-z0-9_.-]{0,127}$ ]]; then
+            echo "::error::Invalid OCI image tag: $IMAGE_TAG"
             exit 1
           fi
-          if [[ ! "$VERSION" =~ ^v(0|[1-9][0-9]*)\.(0|[1-9][0-9]*)\.(0|[1-9][0-9]*)$ ]]; then
-            echo "::error::Choose a stable version such as v0.1.0."
+          if [[ "$IS_RELEASE_TAG" == "true" && ! "$REF_NAME" =~ ^v[0-9]+\.[0-9]+\.[0-9]+([+-][A-Za-z0-9.-]+)?$ ]]; then
+            echo "::error::Invalid semantic version tag: $REF_NAME"
             exit 1
           fi
-          if git ls-remote --exit-code --tags origin "refs/tags/$VERSION" >/dev/null; then
-            echo "::error::Tag $VERSION already exists. Choose a new version."
-            exit 1
-          else
-            status=$?
-            if [[ "$status" != 2 ]]; then exit "$status"; fi
-          fi
-          PYTHONDONTWRITEBYTECODE=1 python3 -m unittest discover -s tests -v
-          git ls-files --error-unmatch tinfoil-config.yml >/dev/null
-          # Strict mode: fails if any Modelwrap placeholder remains.
-          python3 check_config.py
-          git diff --exit-code -- tinfoil-config.yml
-          echo "image-tag=${VERSION#v}" >> "$GITHUB_OUTPUT"
+
+      - name: Verify patch checksums, Go 1.27.5 sidecar, and Python suites
+        run: |
+          (cd patches && sha256sum -c SHA256SUMS)
+          docker run --rm \
+            -v "$PWD:/workspace:ro" \
+            -w /workspace/sidecar \
+            -e GOTOOLCHAIN=local \
+            golang:1.27.5-alpine@sha256:373193bcdbf03ded14f4fce730caddd5fd877bebf719d7829c50a75589e45c8d \
+            sh -eu -c '
+              go test -mod=readonly -c -o /tmp/sidecar.test .
+              chmod 0755 /tmp/sidecar.test
+              /tmp/sidecar.test -test.count=1
+              go test -mod=readonly -count=1 ./policy/...
+            '
+          python3 -m venv /tmp/test-venv
+          /tmp/test-venv/bin/pip install --quiet msgspec regex
+          PYTHONDONTWRITEBYTECODE=1 /tmp/test-venv/bin/python -m unittest discover -s tests -v
+          rm -rf /tmp/test-venv
+          python3 check_config.py --allow-placeholders --config "$CONFIG_FILE"
 
       - name: Reclaim runner disk for the vLLM image
         run: |
@@ -85,18 +101,7 @@ jobs:
           username: ${{ github.actor }}
           password: ${{ secrets.GITHUB_TOKEN }}
 
-      - name: Extract metadata for Docker
-        id: meta
-        uses: docker/metadata-action@030e881283bb7a6894de51c315a6bfe6a94e05cf # v6.0.0
-        with:
-          images: ghcr.io/${{ github.repository }}
-          flavor: latest=false
-          tags: |
-            type=raw,value=${{ steps.release.outputs.image-tag }}
-          labels: |
-            org.opencontainers.image.version=${{ inputs.version }}
-
-      - name: Build and push the image
+      - name: Build and push reproducible image
         id: build
         uses: docker/build-push-action@bcafcacb16a39f128d818304e6c9c0c18556b85f # v7.1.0
         env:
@@ -105,55 +110,72 @@ jobs:
           context: .
           platforms: linux/amd64
           push: true
-          tags: ${{ steps.meta.outputs.tags }}
-          labels: ${{ steps.meta.outputs.labels }}
+          provenance: false
+          tags: |
+            ghcr.io/mapleprivacylabs/inference-inkling-2-small-uncensored:${{ env.IMAGE_TAG }}
+            ghcr.io/mapleprivacylabs/inference-inkling-2-small-uncensored:sha-${{ github.sha }}
+          labels: |
+            org.opencontainers.image.source=https://github.com/${{ github.repository }}
+            org.opencontainers.image.revision=${{ github.sha }}
 
-  prepare-release:
-    needs: build
-    runs-on: ubuntu-latest
-    timeout-minutes: 10
-    permissions:
-      contents: write
-      actions: write
-
-    steps:
-      - name: Check out the source commit
-        uses: actions/checkout@8e8c483db84b4bee98b60c0593521ed34d9990e8 # v6.0.1
+      # Sigstore OIDC binds sourceRepositoryRef == github.ref on public repos.
+      - name: Attest image build provenance (Sigstore / GitHub)
+        if: github.event.repository.private == false
+        uses: actions/attest-build-provenance@00014ed6ed5efc5b1ab7f7f34a39eb55d41aa4f8 # v3.1.0
         with:
-          ref: ${{ github.sha }}
-          persist-credentials: false
+          subject-name: ghcr.io/mapleprivacylabs/inference-inkling-2-small-uncensored
+          subject-digest: ${{ steps.build.outputs.digest }}
+          push-to-registry: true
 
-      - name: Check out the pinned configuration updater
-        uses: actions/checkout@8e8c483db84b4bee98b60c0593521ed34d9990e8 # v6.0.1
-        with:
-          repository: tinfoilsh/update-container-action
-          ref: 5e0a3789316941664cee055706799114e0180565 # v0.6.0
-          path: .release-tools
-          persist-credentials: false
-
-      - name: Pin the built image and create the release tag
-        shell: bash
+      - name: Pin digest/provenance and emit canonical RFC 8785 JSON
         env:
+          DIGEST: ${{ steps.build.outputs.digest }}
+          COMMIT: ${{ github.sha }}
+          REF: ${{ github.ref }}
+          REF_NAME: ${{ github.ref_name }}
+          REPO_ID: ${{ github.repository_id }}
           GH_TOKEN: ${{ secrets.GITHUB_TOKEN }}
-          VERSION: ${{ inputs.version }}
-          IMAGE_REFS: |
-            ghcr.io/mapleprivacylabs/inference-inkling-2-small-uncensored@${{ needs.build.outputs.digest }}
         run: |
-          python3 .release-tools/update_config.py
-          python3 check_config.py --require-pinned-image
-          git config user.name "github-actions[bot]"
-          git config user.email "41898282+github-actions[bot]@users.noreply.github.com"
-          source_date=$(git show -s --format=%cI "$GITHUB_SHA")
-          export GIT_AUTHOR_DATE="$source_date" GIT_COMMITTER_DATE="$source_date"
-          git add tinfoil-config.yml
-          git commit -m "chore: prepare $VERSION release"
-          git tag "$VERSION"
-          gh auth setup-git
-          git push origin "refs/tags/$VERSION"
+          mkdir -p dist
+          BASENAME="$(basename "$CONFIG_FILE")"
+          OUT_CFG="dist/${BASENAME}"
+          OUT_CANON="dist/${BASENAME%.json}.canonical.json"
+          cp "$CONFIG_FILE" "$OUT_CFG"
+          if [[ "$IS_RELEASE_TAG" == "true" ]]; then
+            python3 scripts/pin_release.py \
+              --image-digest "$DIGEST" \
+              --provenance-repository-id "$REPO_ID" \
+              --provenance-workflow tinfoil-release.yml \
+              --provenance-ref "$REF" \
+              --provenance-commit "$COMMIT" \
+              --emit-canonical "$OUT_CANON" \
+              "$OUT_CFG"
+            CANON_SHA="$(python3 check_config.py --require-pinned-image --require-provenance --print-canonical-digest --config "$OUT_CFG")"
+          else
+            python3 scripts/pin_release.py \
+              --allow-placeholders \
+              --image-digest "$DIGEST" \
+              --clear-provenance \
+              --emit-canonical "$OUT_CANON" \
+              "$OUT_CFG"
+            CANON_SHA="$(python3 check_config.py --allow-placeholders --print-canonical-digest --config "$OUT_CFG")"
+          fi
 
-      - name: Dispatch measurement on the new tag
-        env:
-          GH_TOKEN: ${{ secrets.GITHUB_TOKEN }}
-          GH_REPO: ${{ github.repository }}
-          VERSION: ${{ inputs.version }}
-        run: gh workflow run tinfoil-release-publish.yml --ref "$VERSION"
+          {
+            echo "### Build Summary (${IMAGE_TAG})"
+            echo "- Image: \`ghcr.io/mapleprivacylabs/inference-inkling-2-small-uncensored@${DIGEST}\`"
+            echo "- Git ref / commit: \`${REF}\` (\`${COMMIT}\`)"
+            echo "- Canonical JSON HOST_DATA digest: \`${CANON_SHA}\`"
+          } | tee -a "$GITHUB_STEP_SUMMARY"
+
+          if [[ "$IS_RELEASE_TAG" == "true" ]]; then
+            RELEASE_NOTES="$(printf '%s\n' \
+              "Image: \`ghcr.io/mapleprivacylabs/inference-inkling-2-small-uncensored@${DIGEST}\`" \
+              "Canonical JSON digest (SEV-SNP HOST_DATA): \`${CANON_SHA}\`" \
+              "Provenance: \`${GITHUB_REPOSITORY}\` (id \`${REPO_ID}\`) workflow \`tinfoil-release.yml\` @ \`${REF}\` (\`${COMMIT}\`)")"
+            gh release create "$REF_NAME" \
+              "$OUT_CFG" \
+              "$OUT_CANON" \
+              --title "$REF_NAME" \
+              --notes "$RELEASE_NOTES"
+          fi
